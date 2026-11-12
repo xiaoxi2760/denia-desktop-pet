@@ -32,12 +32,12 @@
       color: #fff; font: 13px/1.5 "Microsoft YaHei", sans-serif; outline: none;
     }
     #input::placeholder { color: rgba(255,255,255,0.45); }
-    #sendBtn {
+    #sendBtn, #unifiedResumeBtn {
       padding: 9px 14px; border-radius: 12px; border: 1px solid rgba(190, 160, 255, 0.6);
       background: rgba(120, 80, 200, 0.85); color: #fff; cursor: pointer;
       font: 13px/1.5 "Microsoft YaHei", sans-serif;
     }
-    #sendBtn:disabled { opacity: 0.5; cursor: default; }
+    #sendBtn:disabled, #unifiedResumeBtn:disabled { opacity: 0.5; cursor: default; }
     /* 语音对讲（2026-10-11）：按住说话 */
     #micBtn {
       padding: 9px 12px; border-radius: 12px; border: 1px solid rgba(190, 160, 255, 0.6);
@@ -69,6 +69,28 @@
       cursor: pointer; padding: 0;
     }
     #sizeCtl button:hover { background: rgba(90, 60, 150, 0.95); }
+    #petStatePanel {
+      position: fixed; top: 12px; right: 12px; width: min(236px, calc(100vw - 24px));
+      z-index: 80; color: #fff; font: 11px/1.45 "Microsoft YaHei", sans-serif;
+      text-shadow: 0 1px 2px rgba(0,0,0,.4); pointer-events: auto; user-select: text;
+    }
+    #petStatePanel[hidden], #petStateCard[hidden] { display: none; }
+    #petStateToggle, #petStateRefresh {
+      border: 1px solid rgba(220,205,255,.65); color: #fff; font: inherit; cursor: pointer;
+      background: rgba(35,27,55,.9); box-shadow: 0 3px 12px rgba(0,0,0,.25);
+    }
+    #petStateToggle { display: block; margin-left: auto; padding: 6px 10px; border-radius: 12px; }
+    #petStateCard {
+      box-sizing: border-box; margin-top: 6px; max-height: min(48vh, 286px); overflow: auto;
+      padding: 9px 10px; border: 1px solid rgba(220,205,255,.55); border-radius: 12px;
+      background: rgba(29,23,43,.94); box-shadow: 0 5px 20px rgba(0,0,0,.34); backdrop-filter: blur(8px);
+    }
+    #petStateCard p { margin: 3px 0; overflow-wrap: anywhere; }
+    #petStateHeadline { font-weight: 700; color: #fff; }
+    #petStateFreshness { color: #f4d792; }
+    #petStateError { color: #ffb7bd; }
+    #petStateRefresh { margin-top: 6px; padding: 5px 10px; border-radius: 9px; }
+    #petStateRefresh:disabled { opacity: .55; cursor: default; }
   </style>
 </head>
 <body>
@@ -79,10 +101,25 @@
     <button id="sizeUp" title="变大一点">＋</button>
     <button id="sizeDown" title="变小一点">－</button>
   </div>
+  <div id="petStatePanel" hidden aria-label="手机状态同步">
+    <button id="petStateToggle" data-state-sync="toggle" type="button" aria-expanded="false">手机状态</button>
+    <section id="petStateCard" data-state-sync="card" aria-live="polite" hidden>
+      <p data-state-sync="headline"></p>
+      <p>连接：<span data-state-sync="connection"></span></p>
+      <p data-state-sync="freshness"></p>
+      <p data-state-sync="current"></p>
+      <p data-state-sync="next"></p>
+      <p data-state-sync="mood"></p>
+      <p data-state-sync="lastSync"></p>
+      <p data-state-sync="error"></p>
+      <button id="petStateRefresh" data-state-sync="refresh" type="button">刷新状态</button>
+    </section>
+  </div>
   <div id="composer">
     <input id="input" type="text" placeholder="跟娅娅说点什么…（Enter 发送，Esc 收起）" />
     <button id="micBtn" title="按住说话（松开就发给她）">🎤</button>
     <button id="sendBtn">发送</button>
+    <button id="unifiedResumeBtn" hidden title="查回同一个请求，不重新发起对话">查回上一回合</button>
   </div>
   <script>
     // 早期错误也要看得见：直接写进 HUD，方便无头截图/抓 DOM 时排查
@@ -132,6 +169,7 @@
       return window.__ammoReady;
     };
   </script>
+  <script src="./lib/PetStatePanel.js"></script>
   <script type="module" src="./main.js"></script>
 </body>
 </html>

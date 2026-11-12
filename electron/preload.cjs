@@ -31,6 +31,39 @@ contextBridge.exposeInMainWorld('pet', {
   launcherLaunch: (opts) => ipcRenderer.send('pet:launcher-launch', opts),
   backendState: () => ipcRenderer.invoke('pet:backend-state'),
   backendSave: (opts) => ipcRenderer.send('pet:backend-save', opts),
+  unifiedConfig: () => ipcRenderer.invoke('pet:unified-config'),
+  unifiedSave: (opts) => ipcRenderer.invoke('pet:unified-save',opts),
+  unifiedConnect: () => ipcRenderer.invoke('pet:unified-connect'),
+  unifiedDisconnect: () => ipcRenderer.invoke('pet:unified-disconnect'),
+  unifiedState: () => ipcRenderer.invoke('pet:unified-state'),
+  unifiedResume: () => ipcRenderer.invoke('pet:unified-resume'),
+  // 陪伴设备 v3（达妮娅核心 /api/pet/v3）：凭据只在主进程，渲染层只见布尔值
+  companionState: () => ipcRenderer.invoke('companion:state'),
+  companionSave: (patch) => ipcRenderer.invoke('companion:save', patch),
+  companionCapabilities: () => ipcRenderer.invoke('companion:capabilities'),
+  companionSend: (text) => ipcRenderer.invoke('companion:send', text),
+  companionResume: () => ipcRenderer.invoke('companion:resume'),
+  companionStateSnapshot: () => ipcRenderer.invoke('companion:state:snapshot'),
+  companionDisconnect: () => ipcRenderer.invoke('companion:disconnect'),
+  onCompanionState: (fn) => {
+    if (typeof fn !== 'function') return () => {};
+    const listener = (_event, view) => fn(view);
+    ipcRenderer.on('companion:state', listener);
+    return () => ipcRenderer.removeListener('companion:state', listener);
+  },
+  stateSyncConfig: () => ipcRenderer.invoke('pet:state-sync-config'),
+  stateSyncSave: (opts) => ipcRenderer.invoke('pet:state-sync-save', opts),
+  stateSyncConnect: () => ipcRenderer.invoke('pet:state-sync-connect'),
+  stateSyncDisconnect: () => ipcRenderer.invoke('pet:state-sync-disconnect'),
+  stateSyncRefresh: () => ipcRenderer.invoke('pet:state-sync-refresh'),
+  stateSyncState: () => ipcRenderer.invoke('pet:state-sync-state'),
+  stateSyncHitRect: (rect) => ipcRenderer.send('pet:state-sync-hit-rect', rect),
+  onStateSync: (fn) => {
+    if (typeof fn !== 'function') return () => {};
+    const listener = (_event, state) => fn(state);
+    ipcRenderer.on('pet:state-sync', listener);
+    return () => ipcRenderer.removeListener('pet:state-sync', listener);
+  },
   openSettings: () => ipcRenderer.send('pet:open-settings'),
   onCommand: (fn) => ipcRenderer.on('pet:command', (_e, cmd) => fn(cmd)),
   onFeed: (fn) => ipcRenderer.on('pet:feed', (_e, payload) => fn(payload)),

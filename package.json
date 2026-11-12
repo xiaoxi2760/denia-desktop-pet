@@ -1,13 +1,15 @@
 {
   "name": "denia-desktop",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "娅娅（达妮娅）桌面版：透明置顶窗口 + three.js/MMD 渲染",
   "main": "electron/main.cjs",
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "test": "node tests/morph-filter.mjs && node --test tests/sparse-morph.test.mjs tests/whisper-idle.test.cjs && node tests/sparse-morph-real.mjs"
+    "test": "node tests/morph-filter.mjs && node --test tests/sparse-morph.test.mjs tests/whisper-idle.test.cjs && node tests/sparse-morph-real.mjs",
+    "test:state-sync": "node --test tests/pet-state-client.test.cjs tests/pet-state-config.test.cjs tests/pet-state-ipc.test.cjs tests/pet-state-main.test.cjs tests/pet-state-panel.test.mjs tests/pet-state-launcher.test.cjs",
+    "test:unified-chat": "node --test tests/unified-chat-client.test.cjs tests/unified-chat-config.test.cjs tests/unified-chat-ipc.test.cjs tests/unified-chat-durable.test.cjs tests/unified-chat-launcher.test.cjs"
   },
   "devDependencies": {
     "electron": "43.7.11"

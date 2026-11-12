@@ -65,6 +65,10 @@ const modelUrl = modelDir + encodeURIComponent(form[2]);
 const hud = document.getElementById('hud');
 const bubbleEl = document.getElementById('bubble');
 const status = (t) => { hud.textContent = t; window.__status = t; };
+const stateSyncPanel = window.DeniaPetStatePanel?.createPetStatePanel(
+  document.getElementById('petStatePanel'), window.pet,
+) || { getHitRect: () => null, destroy: () => {} };
+window.addEventListener('beforeunload', () => stateSyncPanel.destroy?.(), { once: true });
 
 // ── 渲染器：整窗透明 ────────────────────────────────────────────────
 const canvas = document.getElementById('stage');
@@ -1334,6 +1338,11 @@ function tickGesture(dt) {
 function sendText(text, displayText) {
   const msg = String(text || '').trim();
   if (!msg) return;
+  if (unifiedPending) {
+    input.value = msg;
+    say('请先查回上一回合，再发送新消息。',5);
+    return;
+  }
   pendingSends.push(msg);
   say(displayText || ('你：' + msg), 2);
   updateSendButton();
@@ -1350,9 +1359,33 @@ async function sendToHer() {
 // 发送串行化：同一时刻只允许一个请求在路上（否则两条回复会交错、还可能被超时中断）
 const pendingSends = [];
 let sending = false;
+let unifiedPending = false;
+const unifiedResumeBtn = document.getElementById('unifiedResumeBtn');
+const unifiedSeen = new Set();
+function presentUnifiedReply(data) {
+  if (unifiedResumeBtn) unifiedResumeBtn.hidden = false;
+  if (data?.ok && data.reply && !data.duplicate && !unifiedSeen.has(data.turn_id)) {
+    unifiedSeen.add(data.turn_id);
+    while (unifiedSeen.size > 128) unifiedSeen.delete(unifiedSeen.values().next().value);
+    unifiedPending = false;
+    say(data.reply, Math.max(6, Math.min(30, data.reply.length / 5)));
+  } else if (data?.duplicate) { unifiedPending = false;say('这一回合已经显示过了。',3); }
+  else { unifiedPending = data?.pending === true;say(data?.error || '当前没有可查回的回合。',6); }
+}
+unifiedResumeBtn?.addEventListener('click',async()=>{
+  if (sending) return;
+  sending=true;updateSendButton();
+  try {presentUnifiedReply(await window.pet.unifiedResume());}
+  catch {say('原回合暂时查不到，请稍后再试。',5);}
+  finally {sending=false;updateSendButton();}
+});
+window.pet?.unifiedState?.().then(value=>{
+  if (value?.selected && unifiedResumeBtn) {unifiedResumeBtn.hidden=false;unifiedPending=!!value.pendingRequestId;}
+}).catch(()=>{});
 
 function updateSendButton() {
   sendBtn.disabled = sending;
+  if (unifiedResumeBtn) unifiedResumeBtn.disabled = sending;
   input.placeholder = sending ? '她正在想…' : '跟娅娅说点什么…（Enter 发送，Esc 收起）';
 }
 
@@ -1363,6 +1396,7 @@ async function runSendQueue() {
   const text = pendingSends.shift();
   try {
     const data = await window.pet.say(text);
+    if (data?.mode === 'unified') { presentUnifiedReply(data); return; }
     if (data?.ok) {
       const reply = String(data.reply || '').trim();
       const recent = Array.isArray(data.recent) ? data.recent : [];
@@ -1755,8 +1789,28 @@ window.addEventListener('contextmenu', (e) => {
 // （"坐着时屁股底下的泡泡"2026-10-10 晚按用户要求整套移除——想恢复可从
 //   main.js.bak-20261010-sit2 里把这段拣回来。）
 let lastRect = null;
+let lastStateSyncRectKey = null;
+function reportStateSyncHitRect() {
+  if (typeof window.pet?.stateSyncHitRect !== 'function') return;
+  const rect = stateSyncPanel.getHitRect?.() || null;
+  const clipped = rect ? {
+    x: Math.max(0, Math.min(window.innerWidth, Number(rect.x) || 0)),
+    y: Math.max(0, Math.min(window.innerHeight, Number(rect.y) || 0)),
+    w: 0,
+    h: 0,
+  } : null;
+  if (clipped) {
+    clipped.w = Math.max(0, Math.min(window.innerWidth - clipped.x, Number(rect.w) || 0));
+    clipped.h = Math.max(0, Math.min(window.innerHeight - clipped.y, Number(rect.h) || 0));
+    if (clipped.w <= 0 || clipped.h <= 0) return;
+  }
+  const key = clipped ? `${clipped.x},${clipped.y},${clipped.w},${clipped.h}` : 'null';
+  if (key === lastStateSyncRectKey) return;
+  lastStateSyncRectKey = key;
+  window.pet.stateSyncHitRect(clipped);
+}
 function reportHitRect() {
-  if (!mesh) return;
+  if (!mesh) { reportStateSyncHitRect(); return; }
   mesh.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(mesh);
   const xs = [];
@@ -1785,6 +1839,7 @@ function reportHitRect() {
     window.pet?.hitRect(rect);
     window.__hitRect = rect;
   }
+  reportStateSyncHitRect();
 }
 
 // 像素级命中判定：只有鼠标真的压在她身上时才接管鼠标，
@@ -1796,7 +1851,7 @@ window.addEventListener('mousemove', (e) => {
 });
 
 function updateInteractive() {
-  if (!cursorPos || !mesh) return;
+  if (!cursorPos) return;
   if (state.composerOpen) {                       // 打字时窗口必须接管鼠标
     if (lastInteractive !== true) {
       lastInteractive = true;
@@ -1805,8 +1860,13 @@ function updateInteractive() {
     return;
   }
   const r = lastRect;
-  let interactive = false;
-  if (r && cursorPos.x >= r.x && cursorPos.x <= r.x + r.w && cursorPos.y >= r.y && cursorPos.y <= r.y + r.h) {
+  const panelRect = stateSyncPanel.getHitRect?.();
+  const insidePanel = panelRect
+    && cursorPos.x >= panelRect.x && cursorPos.x <= panelRect.x + panelRect.w
+    && cursorPos.y >= panelRect.y && cursorPos.y <= panelRect.y + panelRect.h;
+  let interactive = !!insidePanel;
+  if (!interactive && mesh && r && cursorPos.x >= r.x && cursorPos.x <= r.x + r.w
+      && cursorPos.y >= r.y && cursorPos.y <= r.y + r.h) {
     const gl = renderer.getContext();
     const dpr = renderer.getPixelRatio();
     const px = Math.floor(cursorPos.x * dpr);

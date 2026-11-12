@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>娅娅 · 启动器</title>
   <style>
-    body { font-family: 'Microsoft YaHei', sans-serif; background: #f6f4fb; color: #2b2b2b; margin: 0; padding: 18px 20px; user-select: none; }
+    [hidden] { display: none !important; }
+    body { box-sizing: border-box; max-height: 100vh; overflow: auto; font-family: 'Microsoft YaHei', sans-serif; background: #f6f4fb; color: #2b2b2b; margin: 0; padding: 18px 20px; user-select: none; }
     h1 { font-size: 17px; margin: 0 0 2px; }
     .tip { color: #777; font-size: 12px; margin: 0 0 12px; }
     h2 { font-size: 13px; margin: 14px 0 6px; color: #5a5480; }
@@ -25,11 +26,30 @@
     button.ghost { background: #e6e2f4; color: #5a5480; flex: 0 0 96px; }
     button.ghost:hover { background: #dcd6f0; }
     #note { font-size: 11.5px; color: #8a86a3; margin: 10px 0 0; line-height: 1.5; min-height: 16px; }
+    .row { display: flex; gap: 6px; margin-top: 6px; }
+    .row > input { box-sizing: border-box; min-width: 0; padding: 7px 8px; border: 1px solid #d8d2e8; border-radius: 6px; font: 12px 'Microsoft YaHei', sans-serif; }
+    .hint { font-size: 11px; line-height: 1.4; color: #777; margin: 6px 0 0; }
+    #stateSyncBox { padding: 9px; border: 1px solid #d8d2e8; border-radius: 8px; background: #fff; }
+    #stateSyncBox .opt { padding: 6px 8px; }
+    #stateSyncActions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
+    #stateSyncActions button { min-width: 0; padding: 7px 4px; font-size: 12px; }
+    #stateSyncActions button.ghost { flex: 1; }
+    #stateSyncClearRow { margin-top: 6px; }
+    #stateSyncClearRow button { flex: 1; padding: 7px; font-size: 12px; }
+    #stateSyncStatus, #stateSyncMessage { font-size: 11px; line-height: 1.4; margin: 6px 0 0; color: #4c4a66; overflow-wrap: anywhere; }
+    #stateSyncStatus { font-weight: 600; }
+    #stateSyncStatusCompact { font-size: 11.5px; line-height: 1.4; margin: 0 0 8px; padding: 6px 8px; border-radius: 6px; background: #ebe8f5; color: #4c4a66; }
+    #stateSyncCredentialState { color: #777; font-size: 11px; }
+    #unifiedBox { padding: 9px; margin-top: 8px; border: 1px solid #d8d2e8; border-radius: 8px; background: #fff; }
+    #unifiedBundle { box-sizing: border-box; width: 100%; margin-top: 6px; padding: 8px; resize: vertical; font: 12px monospace; }
+    #unifiedMessage, #unifiedBinding { overflow-wrap: anywhere; }
+    #unifiedBox button { padding: 7px 5px; font-size: 12px; }
   </style>
 </head>
 <body>
   <h1>娅娅 · 启动器</h1>
   <p class="tip">选好再叫她出来。这些选择随时能在托盘「启动选项…」里改。</p>
+  <p id="stateSyncStatusCompact" aria-live="polite">手机状态：状态同步未启用</p>
 
   <h2>模型</h2>
   <div class="opts two" id="forms"></div>
@@ -61,6 +81,65 @@
     <button id="openSettings" class="ghost" style="flex:1">⚙️ 打开独立 AI 设置（配 API Key / 模型 / 语音）</button>
   </div>
 
+  <section id="unifiedBox" hidden aria-label="日记与核心统一聊天配对">
+    <h2>日记＋核心统一聊天</h2>
+    <p class="hint">在日记管理页的“桌宠连接”中选择已有核心用户并签发配对资料，再粘贴到这里。</p>
+    <label class="skip"><input type="checkbox" id="unifiedEnabled"> 启用统一聊天连接</label>
+    <div class="row"><input id="unifiedBaseURL" type="text" autocomplete="off" spellcheck="false" placeholder="手机服务地址，例如 http://192.168.1.2:6196" style="flex:1"></div>
+    <textarea id="unifiedBundle" rows="3" autocomplete="off" spellcheck="false" aria-label="一次性统一聊天配对资料" placeholder="粘贴完整配对资料；已保存时留空即可"></textarea>
+    <p id="unifiedBinding" class="hint">尚未读取配对状态。</p>
+    <div class="row"><button id="unifiedSave" type="button">保存配对</button><button id="unifiedConnect" type="button">检查连接</button></div>
+    <div class="row"><button id="unifiedDisconnect" type="button" class="ghost">暂停连接</button><button id="unifiedClear" type="button" class="ghost" style="flex:1">清除已保存凭据</button></div>
+    <p id="unifiedMessage" class="hint" aria-live="polite"></p>
+    <p class="hint">当前支持统一文本聊天。此模式暂停旧版状态同步；主动事件和语音将在后续阶段接入。</p>
+  </section>
+
+  <h2 id="companionHeading">陪伴设备 v3（新核心）</h2>
+  <section id="companionBox" aria-label="陪伴设备 v3 配对">
+    <p class="hint">在达妮娅核心面板的「聊天与设备」页签发一次性设备凭据，把服务地址与凭据填在这里。凭据只在本机加密保存（safeStorage）。</p>
+    <div class="row"><input data-companion="base" type="text" autocomplete="off" spellcheck="false" placeholder="服务地址，例如 http://192.168.3.23:6798" style="flex:1"></div>
+    <div class="row"><input data-companion="credential" type="password" autocomplete="new-password" placeholder="一次性设备凭据（denia3. 开头）" style="flex:1"></div>
+    <p class="hint" data-companion="state" style="color:#4c4a66">未配对</p>
+    <div class="row">
+      <button data-companion="save" type="button">配对</button>
+      <button data-companion="resume" type="button">恢复上一回合</button>
+      <button data-companion="disconnect" type="button" class="ghost">断开</button>
+      <button data-companion="revoke" type="button" class="ghost" style="flex:1">清除本机凭据</button>
+    </div>
+    <p class="hint" data-companion="message" aria-live="polite"></p>
+  </section>
+
+  <h2 id="stateSyncHeading">手机状态同步（与聊天分开）</h2>
+  <section id="stateSyncBox" aria-label="手机状态同步设置">
+    <label class="opt">
+      <input type="checkbox" id="stateSyncEnabled">
+      <span class="t">启用手机状态同步<span class="d">只读取活动与情绪；聊天仍使用当前后端。</span></span>
+    </label>
+    <div class="row">
+      <input id="stateSyncBaseURL" type="text" autocomplete="off" spellcheck="false" placeholder="服务地址，如 http://192.168.1.2:6196/前缀" style="flex:1">
+    </div>
+    <div class="row">
+      <input id="stateSyncExpectedAgentId" type="text" autocomplete="off" spellcheck="false" placeholder="预期角色 ID" style="flex:1">
+      <input id="stateSyncDeviceId" type="text" autocomplete="off" spellcheck="false" placeholder="设备 ID" style="flex:1">
+    </div>
+    <div class="row">
+      <input id="stateSyncCredential" type="password" autocomplete="new-password" placeholder="设备凭据（留空保留已保存项）" style="flex:1">
+    </div>
+    <div class="row" id="stateSyncClearRow">
+      <span id="stateSyncCredentialState" style="flex:1;align-self:center">尚未读取保存状态</span>
+      <button id="stateSyncClearCredential" class="ghost" type="button">清除已保存凭据</button>
+    </div>
+    <div id="stateSyncActions">
+      <button id="stateSyncSave" type="button">保存</button>
+      <button id="stateSyncConnect" type="button">连接</button>
+      <button id="stateSyncDisconnect" class="ghost" type="button">断开</button>
+      <button id="stateSyncRefresh" class="ghost" type="button">刷新</button>
+    </div>
+    <p id="stateSyncStatus" aria-live="polite">状态同步未启用。聊天后端保持独立。</p>
+    <p id="stateSyncMessage" aria-live="polite"></p>
+    <p class="hint">连接仅同步活动和情绪；聊天和语音继续使用原设置。</p>
+  </section>
+
   <label class="skip"><input type="checkbox" id="skip"> 下次不再显示，直接按这些选择启动</label>
 
   <div class="btns">
@@ -70,6 +149,7 @@
   </div>
   <p id="note"></p>
 
+  <script src="./unified-chat-launcher.js"></script>
   <script>
     const SIZE_LABELS = { mini: '迷你（440×580，角落里小小一只）', standard: '标准（660×860，默认）', large: '大（880×1150，看得更清楚）' };
     const FORM_DOTS = { red: '#e86a6a', blue: '#6a8fe8', solar5: '#e8b46a', white: '#aab2d1' };
@@ -79,6 +159,7 @@
       dsh: '你的自研后端（功能上限最高：主动搭话/远端语音/屏幕许可）。后端需实现 5 个接口，装法见 docs/接入预设-DSH-bot.md。',
       astrbot: '现成 bot 框架 AstrBot。需要在 bot 机器装本仓库 presets/astrbot 插件，装法见 docs/接入预设-AstrBot.md。',
       maibot: '麦麦（人格/记忆系统）。需要在 bot 机器跑本仓库 presets/maibot 适配层，装法见 docs/接入预设-MaiBot.md。',
+      unified: '使用日记与核心的统一角色、历史和记忆。先在下方保存配对，再启动或应用。',
     };
     let state = null;
 
@@ -164,8 +245,12 @@
         const applyBackendUi = () => {
           const key = document.querySelector('input[name="backend"]:checked')?.value || 'standalone';
           const isStandalone = key === 'standalone';
-          document.getElementById('bridgeBox').hidden = isStandalone;
+          const isUnified = key === 'unified';
+          document.getElementById('bridgeBox').hidden = isStandalone || isUnified;
           document.getElementById('standaloneBox').hidden = !isStandalone;
+          document.getElementById('unifiedBox').hidden = !isUnified;
+          document.getElementById('stateSyncBox').hidden = isUnified;
+          document.getElementById('stateSyncHeading').hidden = isUnified;
           document.getElementById('backendHint').textContent = BACKEND_HINTS[key] || '';
           if (!isStandalone) {
             document.getElementById('bridgeStatus').textContent = b.bridgeOk
@@ -179,8 +264,178 @@
       } catch (e) {
         document.getElementById('backendHint').textContent = '大脑状态读取失败：' + (e?.message || e);
       }
+
+      await initStateSync();
+      await window.DeniaUnifiedLauncher?.init();
+      if (document.querySelector('input[name="backend"]:checked')?.value === 'unified') {
+        document.getElementById('stateSyncStatusCompact').textContent = '统一聊天：请保存配对并检查连接。';
+      }
     }
     init();
+
+    const stateSyncConnectionLabels = {
+      disabled: '未启用', disconnected: '未连接', connecting: '正在连接', connected: '已连接',
+      offline: '离线', auth_required: '需要重新配对', protocol_error: '协议或地址错误',
+    };
+    let stateSyncConfig = null;
+    let stateSyncConfigError = '';
+    let stateSyncUnsubscribe = null;
+    const stateSyncField = (id) => document.getElementById(id);
+    function showStateSyncMessage(message, isError = false) {
+      const el = stateSyncField('stateSyncMessage');
+      el.textContent = message || '';
+      el.style.color = isError ? '#b43b4b' : '#4c4a66';
+    }
+    function showStateSyncConfig(config) {
+      if (config?.ok === false) throw new Error(errorText(config.error, '读取状态同步设置失败。'));
+      stateSyncConfigError = '';
+      stateSyncConfig = config && typeof config === 'object' ? config : null;
+      if (!stateSyncConfig) return;
+      stateSyncField('stateSyncEnabled').checked = !!stateSyncConfig.enabled;
+      stateSyncField('stateSyncBaseURL').value = typeof stateSyncConfig.baseURL === 'string' ? stateSyncConfig.baseURL : '';
+      stateSyncField('stateSyncExpectedAgentId').value = typeof stateSyncConfig.expectedAgentId === 'string' ? stateSyncConfig.expectedAgentId : '';
+      stateSyncField('stateSyncDeviceId').value = typeof stateSyncConfig.deviceId === 'string' ? stateSyncConfig.deviceId : '';
+      stateSyncField('stateSyncCredentialState').textContent = stateSyncConfig.hasCredential
+        ? '已有设备凭据（内容不会回读）' : '尚无已保存的设备凭据';
+    }
+    function showStateSyncState(syncState) {
+      const el = stateSyncField('stateSyncStatus');
+      if (!syncState || typeof syncState !== 'object') {
+        el.textContent = '状态暂不可用。聊天后端设置保持独立。';
+        stateSyncField('stateSyncStatusCompact').textContent = '手机状态：状态暂不可用';
+        return;
+      }
+      const connection = stateSyncConnectionLabels[syncState.connection] || '状态未知';
+      let statusText;
+      if (syncState.connection === 'disabled') {
+        statusText = '状态同步未启用。聊天后端保持独立。';
+      } else if (syncState.activityStale && !syncState.stale) {
+        statusText = '活动已到切换时间，等待重新同步；聊天仍使用当前后端。';
+      } else if (syncState.connection === 'connected' && syncState.snapshot && !syncState.stale) {
+        statusText = '状态已同步，聊天仍使用当前后端。';
+      } else if (syncState.connection === 'connected' && !syncState.snapshot) {
+        statusText = '已连接，等待首份状态；聊天仍使用当前后端。';
+      } else if (syncState.stale) {
+        statusText = `状态数据已过期（${connection}）；聊天仍使用当前后端。`;
+      } else {
+        statusText = `${connection}；聊天仍使用当前后端。`;
+      }
+      el.textContent = statusText;
+      stateSyncField('stateSyncStatusCompact').textContent = `手机状态：${statusText}`;
+      if (syncState.error) showStateSyncMessage(String(syncState.error), true);
+      else if (stateSyncConfigError) showStateSyncMessage(stateSyncConfigError, true);
+      else showStateSyncMessage('');
+    }
+    function readStateSyncOptions(extra = {}) {
+      const credential = stateSyncField('stateSyncCredential').value;
+      const options = {
+        enabled: stateSyncField('stateSyncEnabled').checked,
+        baseURL: stateSyncField('stateSyncBaseURL').value.trim(),
+        expectedAgentId: stateSyncField('stateSyncExpectedAgentId').value.trim(),
+        deviceId: stateSyncField('stateSyncDeviceId').value.trim(),
+        ...extra,
+      };
+      if (credential) options.credential = credential;
+      return options;
+    }
+    function errorText(error, fallback) {
+      if (typeof error === 'string' && error.trim()) return error;
+      if (error && typeof error.message === 'string' && error.message.trim()) return error.message;
+      return fallback;
+    }
+    async function saveStateSyncOptions(extra = {}) {
+      if (typeof window.pet?.stateSyncSave !== 'function') {
+        showStateSyncMessage('当前桌宠主进程没有状态同步接口。', true);
+        return false;
+      }
+      const options = readStateSyncOptions(extra);
+      const writingCredential = !!options.credential;
+      if (writingCredential) stateSyncField('stateSyncCredential').value = '';
+      try {
+        const result = await window.pet.stateSyncSave(options);
+        if (!result || result.ok !== true) throw new Error(errorText(result?.error, '保存状态同步设置失败。'));
+        showStateSyncConfig(result.config);
+        showStateSyncMessage('状态同步设置已保存。');
+        return true;
+      } catch (e) {
+        showStateSyncMessage(errorText(e, '保存状态同步设置失败。'), true);
+        return false;
+      }
+    }
+    async function initStateSync() {
+      if (!window.pet?.stateSyncConfig) {
+        showStateSyncMessage('当前桌宠主进程没有状态同步接口。', true);
+        stateSyncField('stateSyncStatusCompact').textContent = '手机状态：状态同步接口不可用';
+        return;
+      }
+      if (typeof window.pet.onStateSync === 'function') {
+        try { stateSyncUnsubscribe = window.pet.onStateSync(showStateSyncState); } catch { stateSyncUnsubscribe = null; }
+      }
+      try {
+        const config = await window.pet.stateSyncConfig();
+        showStateSyncConfig(config);
+      } catch (e) {
+        stateSyncConfigError = '读取状态同步设置失败：' + errorText(e, '未知错误');
+        showStateSyncMessage(stateSyncConfigError, true);
+        stateSyncField('stateSyncStatusCompact').textContent = '手机状态：设置读取失败';
+      }
+      if (typeof window.pet.stateSyncState === 'function') {
+        try { showStateSyncState(await window.pet.stateSyncState()); }
+        catch (e) { showStateSyncMessage('读取同步状态失败：' + errorText(e, '未知错误'), true); }
+      }
+    }
+    window.addEventListener('beforeunload', () => stateSyncUnsubscribe?.(), { once: true });
+    stateSyncField('stateSyncSave').addEventListener('click', async () => {
+      await saveStateSyncOptions();
+    });
+    stateSyncField('stateSyncClearCredential').addEventListener('click', async () => {
+      stateSyncField('stateSyncCredential').value = '';
+      await saveStateSyncOptions({ credential: undefined, clearCredential: true });
+    });
+    stateSyncField('stateSyncConnect').addEventListener('click', async () => {
+      if (typeof window.pet?.stateSyncConnect !== 'function') {
+        showStateSyncMessage('当前桌宠主进程没有状态同步接口。', true);
+        return;
+      }
+      // 连接前提交本区当前设置；不会触碰聊天后端或启动器外观选项。
+      if (!await saveStateSyncOptions()) return;
+      try {
+        const result = await window.pet.stateSyncConnect();
+        if (!result || result.ok !== true) throw new Error(errorText(result?.error, '连接状态服务失败。'));
+        if (result.state) showStateSyncState(result.state);
+        if (result.state?.connection === 'connected' && result.state.snapshot && !result.state.stale && !result.state.activityStale) showStateSyncMessage('已连接手机状态服务。');
+      } catch (e) {
+        showStateSyncMessage(errorText(e, '连接状态服务失败。'), true);
+      }
+    });
+    stateSyncField('stateSyncDisconnect').addEventListener('click', async () => {
+      if (typeof window.pet?.stateSyncDisconnect !== 'function') {
+        showStateSyncMessage('当前桌宠主进程没有状态同步接口。', true);
+        return;
+      }
+      try {
+        const result = await window.pet.stateSyncDisconnect();
+        if (!result || result.ok !== true) throw new Error(errorText(result?.error, '断开状态服务失败。'));
+        if (result.state) showStateSyncState(result.state);
+        showStateSyncMessage('已断开手机状态同步。');
+      } catch (e) {
+        showStateSyncMessage(errorText(e, '断开状态服务失败。'), true);
+      }
+    });
+    stateSyncField('stateSyncRefresh').addEventListener('click', async () => {
+      if (typeof window.pet?.stateSyncRefresh !== 'function') {
+        showStateSyncMessage('当前桌宠主进程没有状态同步接口。', true);
+        return;
+      }
+      try {
+        const result = await window.pet.stateSyncRefresh();
+        if (!result || result.ok !== true) throw new Error(errorText(result?.error, '刷新状态失败。'));
+        if (result.state) showStateSyncState(result.state);
+        if (result.state?.connection === 'connected' && result.state.snapshot && !result.state.stale && !result.state.activityStale) showStateSyncMessage('状态已刷新。');
+      } catch (e) {
+        showStateSyncMessage(errorText(e, '刷新状态失败。'), true);
+      }
+    });
 
     document.getElementById('launch').addEventListener('click', () => {
       if (!window.pet?.launcherLaunch) return;
@@ -206,5 +461,6 @@
     document.getElementById('restart').addEventListener('click', () => window.pet?.relaunch?.());
     document.getElementById('quit').addEventListener('click', () => window.pet?.quit?.());
   </script>
+  <script src="./companion-panel.js"></script>
 </body>
 </html>
