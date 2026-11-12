@@ -31,13 +31,8 @@ contextBridge.exposeInMainWorld('pet', {
   launcherLaunch: (opts) => ipcRenderer.send('pet:launcher-launch', opts),
   backendState: () => ipcRenderer.invoke('pet:backend-state'),
   backendSave: (opts) => ipcRenderer.send('pet:backend-save', opts),
-  unifiedConfig: () => ipcRenderer.invoke('pet:unified-config'),
-  unifiedSave: (opts) => ipcRenderer.invoke('pet:unified-save',opts),
-  unifiedConnect: () => ipcRenderer.invoke('pet:unified-connect'),
-  unifiedDisconnect: () => ipcRenderer.invoke('pet:unified-disconnect'),
-  unifiedState: () => ipcRenderer.invoke('pet:unified-state'),
-  unifiedResume: () => ipcRenderer.invoke('pet:unified-resume'),
-  // 陪伴设备 v3（达妮娅核心 /api/pet/v3）：凭据只在主进程，渲染层只见布尔值
+  // 陪伴设备 v3（达妮娅核心 /api/pet/v3）：统一聊天的唯一出口；
+  // 凭据只在主进程，渲染层只见布尔值
   companionState: () => ipcRenderer.invoke('companion:state'),
   companionSave: (patch) => ipcRenderer.invoke('companion:save', patch),
   companionCapabilities: () => ipcRenderer.invoke('companion:capabilities'),

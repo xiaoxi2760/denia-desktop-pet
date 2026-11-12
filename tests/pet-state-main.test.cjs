@@ -9,9 +9,9 @@ const { EventEmitter } = require('node:events');
 const main = path.resolve(__dirname, '../electron/main.cjs');
 const fromApp = createRequire(main);
 
-async function boot({ brokenStateClient = false, brokenModule = false, petId = 'yaya', backend = 'standalone' } = {}) {
+async function boot({ brokenStateClient = false, brokenModule = false, petId = 'yaya', backend = 'standalone', v3Paired = true } = {}) {
   const app = new EventEmitter(), ipcMain = new EventEmitter(), powerMonitor = new EventEmitter();
-  const handlers = new Map(), windows = [], paths = [], configReads = [], blocked = [], unifiedCalls=[];
+  const handlers = new Map(), windows = [], paths = [], configReads = [], blocked = [], v3Calls = [];
   Object.assign(app, {
     commandLine: { appendSwitch() {} }, requestSingleInstanceLock: () => true,
     whenReady: () => Promise.resolve(), quit() {}, setAppUserModelId() {},
@@ -51,9 +51,14 @@ async function boot({ brokenStateClient = false, brokenModule = false, petId = '
       if (name === 'electron') return electron;
       if (name === 'node:fs') return fakeFs;
       if (name === 'node:child_process') return { spawn: (...args) => { blocked.push(args[0]); return new EventEmitter(); } };
-      if (name === './unified-chat-config.cjs') return {createUnifiedChatConfigStore:()=>({getPublic:()=>({hasCredential:true}),getConnection:()=>({enabled:true}),save:()=>({enabled:true})})};
-      if (name === './unified-chat-client.cjs') return {createUnifiedChatClient:()=>({configure(){},disconnect(){},getState:()=>({enabled:true}),capabilities:async()=>({ok:true,capabilities:{chat:true}}),
-        send:async text=>{unifiedCalls.push(text);return {ok:true,text:'我还在这里。',turnId:'turn_'+ 'a'.repeat(32),validation:'accepted',degraded:false};},resume:async()=>({kind:'idle'})})};
+      if (name === './companion-ipc.cjs') return { registerCompanionIpc: () => ({
+        client: {
+          getState: () => ({ hasCredential: v3Paired, enabled: v3Paired, pendingRequestId: null }),
+          send: async (text) => { v3Calls.push(text); return { ok: true, text: '我还在这里。', turnId: 'turn_' + 'a'.repeat(32), validation: 'accepted', degraded: false }; },
+          resume: async () => ({ kind: 'idle' }),
+        },
+        dispose() {},
+      }) };
       if (name === './pet-state-config.cjs') return { createPetStateConfigStore: ({ filePath }) => {
         paths.push(filePath);
         return { getPublic: () => ({ enabled: false, hasCredential: false }), getConnection: () => ({ enabled: false }), save() { throw new Error('not used'); } };
@@ -75,7 +80,7 @@ async function boot({ brokenStateClient = false, brokenModule = false, petId = '
   };
   vm.runInNewContext(fs.readFileSync(main, 'utf8'), context, { filename: main });
   for (let i = 0; i < 4; i++) await new Promise(setImmediate);
-  return { app, ipcMain, handlers, windows, paths, configReads, blocked, powerMonitor, unifiedCalls };
+  return { app, ipcMain, handlers, windows, paths, configReads, blocked, powerMonitor, v3Calls };
 }
 
 test('actual main wires independent state IPC and role-specific protected-store path', async () => {
@@ -114,17 +119,29 @@ test('optional state module load failure does not prevent the original launcher'
   } finally { s.app.emit('will-quit'); }
 });
 
-test('actual main selects unified chat before standalone or legacy bridge and suspends old state and voice',async()=>{
+test('actual main routes unified chat through companion v3 and suspends old state and voice',async()=>{
   const s=await boot({backend:'unified'});
   try {
     const launcher=s.windows[0],event=win=>({sender:win.webContents,senderFrame:win.webContents.mainFrame});
     s.ipcMain.emit('pet:launcher-launch',event(launcher),{});const pet=s.windows[1];assert.ok(pet);
     const reply=await s.handlers.get('pet:say')(event(pet),'synthetic hello');assert.equal(reply.reply,'我还在这里。');assert.equal(reply.textOnly,true);
-    assert.deepEqual(s.unifiedCalls,['synthetic hello']);
-    assert.equal((await s.handlers.get('pet:say')(event(launcher),'unauthorized')).ok,false);
+    assert.deepEqual(s.v3Calls,['synthetic hello']);
     assert.equal((await s.handlers.get('pet:recent')()).eventsAvailable,false);
     assert.equal((await s.handlers.get('pet:voice')(event(pet),'hello')).kind,'unsupported');
     assert.equal((await s.handlers.get('pet:state-sync-connect')(event(launcher))).ok,false);
     assert.equal(s.blocked.includes('ssh'),false);assert.equal(s.blocked.includes('scp'),false);
+  } finally{s.app.emit('will-quit');}
+});
+
+test('actual main reports a clear pairing prompt when companion v3 is unpaired',async()=>{
+  const s=await boot({backend:'unified',v3Paired:false});
+  try {
+    const launcher=s.windows[0],event=win=>({sender:win.webContents,senderFrame:win.webContents.mainFrame});
+    s.ipcMain.emit('pet:launcher-launch',event(launcher),{});const pet=s.windows[1];assert.ok(pet);
+    const reply=await s.handlers.get('pet:say')(event(pet),'synthetic hello');
+    assert.equal(reply.ok,false);assert.equal(reply.pending,false);
+    assert.equal(reply.error,'请先在启动器配对陪伴设备。');
+    assert.deepEqual(s.v3Calls,[]);
+    assert.equal((await s.handlers.get('pet:bridge-status')(event(pet))).mode,'unified');
   } finally{s.app.emit('will-quit');}
 });

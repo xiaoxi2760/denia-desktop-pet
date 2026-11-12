@@ -58,7 +58,7 @@ const BACKEND_LABELS = {
   dsh: 'DSH bot（自研后端）',
   astrbot: 'AstrBot',
   maibot: 'MaiBot（麦麦）',
-  unified: '日记＋核心统一聊天',
+  unified: '陪伴设备（达妮娅核心）',
 };
 let currentBackend = null;
 // 桥接相关量改成可刷新（backend 切换/改配置不再要求重启）
@@ -446,11 +446,8 @@ let stateSyncClient = null;
 let stateSyncIpc = null;
 let stateSyncResume = null;
 let stateSyncStore = null;
-let unifiedChatClient = null;
-let unifiedChatStore = null;
-let unifiedChatIpc = null;
-// 陪伴设备 v3（达妮娅核心 /api/pet/v3）：旧 v2 协议的日记+核心已下线，
-// 桌宠改走 v3；v2 模块保留文件但不再作为聊天出口。
+// 陪伴设备 v3（达妮娅核心 /api/pet/v3）：统一聊天的唯一出口。
+// 旧 v2（日记＋核心统一聊天）协议服务端已下线，模块与回落路径已整体移除。
 let companionV3 = null;
 let interactive = null;      // 是否允许鼠标落在她身上
 let alwaysOnTop = true;
@@ -708,7 +705,7 @@ ipcMain.on('pet:open-settings', () => openSettingsWindow());
 
 // 托盘/右键菜单里的"大脑"一行：当前预设 + 连接状态；点了打开启动器去改
 function backendStatusLabel() {
-  if (currentBackend === 'unified') return '🧠 大脑：日记＋核心统一聊天';
+  if (currentBackend === 'unified') return '🧠 大脑：陪伴设备（达妮娅核心）';
   if (currentBackend === 'standalone') return '🧠 大脑：独立模式（直连 AI）';
   const name = BACKEND_LABELS[currentBackend] || currentBackend;
   return `🧠 大脑：${name}${tunnelReady ? ' · 已连上' : ' · 未连上'}`;
@@ -1330,16 +1327,16 @@ ipcMain.handle('pet:info', () => ({
 // 跟她说话：走桥接的 pet-chat（QQ 私聊同一条对话）
 ipcMain.handle('pet:say', async (_e, text) => {
   if (currentBackend === 'unified') {
-    // 陪伴设备 v3 已配对 → 走 v3（QQ 同一条逻辑会话）；未配对才回落旧 v2 模块。
+    // 统一聊天只走陪伴设备 v3（QQ 同一条逻辑会话）；未配对时明确提示去配对。
     if (companionV3?.client?.getState?.().hasCredential) {
       try {
         const result = await companionV3.client.send(String(text || '').trim());
         return unifiedShapeForV3(result);
       } catch (err) {
-        return { mode:'unified', ok:false, error: String(err?.message || err), pending:false };
+        return { mode: 'unified', ok: false, error: String(err?.message || err), pending: false };
       }
     }
-    return unifiedChatIpc ? unifiedChatIpc.say(_e,text) : {ok:false,error:'统一聊天模块未就绪，请检查配对。'};
+    return unifiedShapeForV3({ kind: 'disabled' });
   }
   const msg = String(text || '').trim();
   if (!msg) return { ok: false, error: '空消息' };
@@ -1371,10 +1368,10 @@ ipcMain.handle('pet:recent', async () => {
 
 ipcMain.handle('pet:bridge-status', async () => {
   if (currentBackend === 'unified') {
-    // v3 已配对 → 报 v3 状态（旧的 v2 配对已随旧日记/旧核心下线）
+    // v3 已配对 → 报 v3 状态；未配对时报未连接，让启动器去引导配对
     const v3 = companionV3?.client?.getState?.();
-    if (v3 && v3.hasCredential) return { ok:true, mode:'companion-v3', state:v3, textOnly:true };
-    return unifiedChatIpc ? unifiedChatIpc.status() : {ok:false,mode:'unified'};
+    if (v3 && v3.hasCredential) return { ok: true, mode: 'companion-v3', state: v3, textOnly: true };
+    return { ok: false, mode: 'unified' };
   }
   if (STANDALONE.enabled) return { ok: true, mode: 'standalone' };
   const ready = await ensureTunnel();
@@ -1936,8 +1933,8 @@ setInterval(() => {
 try { app.setAppUserModelId('denia.yaya.pet'); } catch { /* 忽略 */ }
 
 // 手机状态是独立只读通路；不复用聊天配置、SSH、recent 或语音。
+// 可选功能：初始化失败也要落在启动恢复边界里，绝不拦着桌宠本体打开。
 function initializeStateSync() {
-  // Load optional state modules inside the startup recovery boundary as well.
   const { createPetStateClient } = require('./pet-state-client.cjs');
   const { createPetStateConfigStore } = require('./pet-state-config.cjs');
   const { registerPetStateIpc } = require('./pet-state-ipc.cjs');
@@ -1945,7 +1942,7 @@ function initializeStateSync() {
   try {
     store = createPetStateConfigStore({ filePath: path.join(app.getPath('userData'), `pet-state-connection-${PET_ID}.json`), safeStorage });
   } catch {
-    // A damaged/encryption-inaccessible file must never be silently overwritten.
+    // 配置损坏或加密不可用时拒绝读写：绝不能悄悄覆盖原文件。
     store = {
       getPublic() { throw new Error('state connection unavailable'); },
       getConnection() { return { enabled: false }; },
@@ -1963,26 +1960,11 @@ function initializeStateSync() {
   });
   try {
     const connection = store.getConnection();
-    stateSyncClient.configure(currentBackend === 'unified' ? {enabled:false} : connection);
+    stateSyncClient.configure(currentBackend === 'unified' ? { enabled: false } : connection);
     if (connection.enabled && currentBackend !== 'unified') void stateSyncClient.connect().catch(() => {});
   } catch { /* 凭据不可解密或配置损坏时保持关闭，设置页可读到安全错误 */ }
   stateSyncResume = () => { if (currentBackend !== 'unified') stateSyncClient?.resume(); };
   powerMonitor.on('resume', stateSyncResume);
-}
-
-function initializeUnifiedChat() {
-  const {createUnifiedChatConfigStore}=require('./unified-chat-config.cjs');
-  const {createUnifiedChatClient}=require('./unified-chat-client.cjs');
-  const {registerUnifiedChatIpc}=require('./unified-chat-ipc.cjs');
-  const {createPendingTurnStore}=require('./unified-chat-journal.cjs');
-  unifiedChatStore=createUnifiedChatConfigStore({filePath:path.join(app.getPath('userData'),`unified-chat-${PET_ID}.json`),safeStorage});
-  const pendingStore=createPendingTurnStore({filePath:path.join(app.getPath('userData'),`unified-chat-pending-${PET_ID}.json`),safeStorage});
-  unifiedChatClient=createUnifiedChatClient({pendingStore});
-  unifiedChatIpc=registerUnifiedChatIpc({ipcMain,client:unifiedChatClient,store:unifiedChatStore,
-    getLauncherWindow:()=>launcherWin,getPetWindow:()=>win,isSelected:()=>currentBackend==='unified'});
-  if (currentBackend==='unified') {
-    try { unifiedChatClient.configure(unifiedChatStore.getConnection()); } catch { /* preserve inaccessible config */ }
-  }
 }
 
 // v3 的结果 → 渲染层已经在用的 unified 形状（app/main.js: presentUnifiedReply 读 reply/turn_id）。
@@ -1990,28 +1972,28 @@ function initializeUnifiedChat() {
 function unifiedShapeForV3(result) {
   if (result && result.ok === true && typeof result.text === 'string' && result.text.trim()) {
     return {
-      mode:'unified', ok:true, reply:result.text, textOnly:true, turn_id:result.turnId,
-      validation:result.validation, degraded:result.degraded===true,
+      mode: 'unified', ok: true, reply: result.text, textOnly: true, turn_id: result.turnId,
+      validation: result.validation, degraded: result.degraded === true,
     };
   }
   const kind = (result && typeof result.kind === 'string') ? result.kind : 'unavailable';
   const messages = {
-    pending:'这一回合仍在处理，请在连接面板点“恢复上一回合”。',
-    uncertain:'这一回合需要管理员检查，请在核心面板确认后继续。',
-    failed:'这一回合未完成，请检查核心面板后再发送。',
-    conflict:'请先查回尚未结束的回合，再发送新消息。',
-    busy:'请先查回尚未结束的回合，再发送新消息。',
-    auth:'设备凭据已失效或无权聊天，请重新配对。',
-    identity:'设备绑定与服务返回的角色不一致，请重新配对。',
-    network:'连接暂时中断，请查回原回合。',
-    timeout:'等待超时，请查回原回合；不会另发起一次对话。',
-    rateLimit:'请求较频繁，请稍后查回。',
-    protocol:'陪伴服务返回不兼容数据。',
-    disabled:'请先在启动器配对陪伴设备。',
+    pending: '这一回合仍在处理，请点“查回上一回合”。',
+    uncertain: '这一回合需要管理员检查，请在核心面板确认后继续。',
+    failed: '这一回合未完成，请检查核心面板后再发送。',
+    conflict: '请先查回尚未结束的回合，再发送新消息。',
+    busy: '请先查回尚未结束的回合，再发送新消息。',
+    auth: '设备凭据已失效或无权聊天，请重新配对。',
+    identity: '设备绑定与服务返回的角色不一致，请重新配对。',
+    network: '连接暂时中断，请查回原回合。',
+    timeout: '等待超时，请查回原回合；不会另发起一次对话。',
+    rateLimit: '请求较频繁，请稍后查回。',
+    protocol: '陪伴服务返回不兼容数据。',
+    disabled: '请先在启动器配对陪伴设备。',
   };
   return {
-    mode:'unified', ok:false, kind,
-    error:messages[kind] || '陪伴连接暂时不可用，请检查连接后查回原回合。',
+    mode: 'unified', ok: false, kind,
+    error: messages[kind] || '陪伴连接暂时不可用，请检查连接后查回原回合。',
     pending: kind === 'pending' || kind === 'uncertain',
   };
 }
@@ -2042,19 +2024,17 @@ function initializeCompanionV3() {
   });
 }
 
+// 大脑切换/改配置后重新接线各连接：统一模式暂停手机状态同步；其余模式恢复它。
 function configureConnectionsForBackend() {
   try {
-    if (currentBackend==='unified') {
-      stateSyncClient?.configure({enabled:false});
-      unifiedChatClient?.configure(unifiedChatStore.getConnection());
-    } else {
-      unifiedChatClient?.disconnect();
-      if (stateSyncClient && stateSyncStore) {
-        const connection=stateSyncStore.getConnection();stateSyncClient.configure(connection);
-        if (connection.enabled) void stateSyncClient.connect().catch(()=>{});
-      }
+    if (currentBackend === 'unified') {
+      stateSyncClient?.configure({ enabled: false });
+    } else if (stateSyncClient && stateSyncStore) {
+      const connection = stateSyncStore.getConnection();
+      stateSyncClient.configure(connection);
+      if (connection.enabled) void stateSyncClient.connect().catch(() => {});
     }
-  } catch { /* selected unified mode never falls back to a different chat backend */ }
+  } catch { /* 统一模式绝不回落到其他聊天后端 */ }
 }
 
 // 单实例锁按角色区分（additionalData 不同 = 不同的锁）：娅娅和爱弥斯可以同时跑，
@@ -2072,8 +2052,7 @@ if (!app.requestSingleInstanceLock({ pet: PET_ID })) {
     try { globalShortcut.unregisterAll(); } catch { /* 忽略 */ }
     try { whisperIdle.dispose(); } catch { /* 忽略 */ }
     try { stateSyncClient?.dispose(); stateSyncIpc?.dispose(); } catch { /* 忽略 */ }
-    try { unifiedChatIpc?.dispose(); } catch { /* ignored */ }
-    try { companionV3?.dispose?.(); } catch { /* ignored */ }
+    try { companionV3?.dispose?.(); } catch { /* 忽略 */ }
     if (stateSyncResume) powerMonitor.removeListener('resume', stateSyncResume);
     // 2026-10-25：退出时杀掉自己拉的 SSH 隧道。原先只清 whisper，
     // `ssh -N -L` 隧道没有会话使命也不会自己退，会留孤儿进程占着端口转发。
@@ -2093,14 +2072,12 @@ if (!app.requestSingleInstanceLock({ pet: PET_ID })) {
       ses.setPermissionCheckHandler((_wc, permission) => permission === 'media');
     } catch { /* 权限接口异常也不该拦启动 */ }
     registerProtocol();
-    try { initializeUnifiedChat(); }
-    catch { unifiedChatClient=null; unifiedChatIpc=null; }
     try { initializeCompanionV3(); }
-    catch { companionV3=null; }
+    catch { companionV3 = null; }
     try { initializeStateSync(); }
     catch {
-      // An optional state connection must not prevent the original pet from opening.
-      try { stateSyncClient?.dispose(); stateSyncIpc?.dispose(); } catch { /* ignored */ }
+      // 手机状态是可选通路：初始化失败也绝不能拦着桌宠本体打开。
+      try { stateSyncClient?.dispose(); stateSyncIpc?.dispose(); } catch { /* 忽略 */ }
       stateSyncClient = null;
       stateSyncIpc = null;
     }

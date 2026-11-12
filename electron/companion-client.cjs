@@ -3,7 +3,7 @@
 /**
  * 陪伴设备协议 v3 客户端（PC 工作副本，contracts/companion-v3/README.md）。
  *
- * 与 v2 统一聊天客户端的关键差异（协议边界，不是换皮）：
+ * 相对已下线的 v2 统一聊天客户端的关键差异（协议边界，不是换皮）：
  * - configure 只收 baseURL + 凭据：客户端**不能**自报实例/角色/主体/权限，
  *   这些由服务端凭据绑定构造，capabilities 里回显仅用于展示；
  * - status 集合 accepted/running/completed/failed/uncertain；

@@ -3,7 +3,7 @@
 /**
  * 陪伴设备协议 v3（contracts/companion-v3）配置存储（PC 工作副本）。
  *
- * 独立存储：从不读取、迁移或复用 v1（pet-state）/ v2（unified-chat）的凭据文件
+ * 独立存储：从不读取、迁移或复用 v1（pet-state）或已下线 v2 的凭据文件
  * 或令牌格式。凭据只以 safeStorage 密文落盘，并绑定到它签发时对应的那一个
  * baseURL —— 客户端不能自报实例/角色/主体，这些全部由服务端绑定。
  */

@@ -1359,9 +1359,22 @@ async function sendToHer() {
 // 发送串行化：同一时刻只允许一个请求在路上（否则两条回复会交错、还可能被超时中断）
 const pendingSends = [];
 let sending = false;
+// 统一聊天（陪伴设备 v3）：查回上一回合走 companion:resume，不重新发起对话
 let unifiedPending = false;
 const unifiedResumeBtn = document.getElementById('unifiedResumeBtn');
 const unifiedSeen = new Set();
+// v3 的结果 → 气泡的 unified 形状（主进程 pet:say 已在 unifiedShapeForV3 做同样映射）
+function v3ResultToUnified(result) {
+  if (result?.ok && typeof result.text === 'string' && result.text.trim()) {
+    return { mode: 'unified', ok: true, reply: result.text, turn_id: result.turnId };
+  }
+  const kind = typeof result?.kind === 'string' ? result.kind : 'unavailable';
+  return {
+    mode: 'unified', ok: false, kind,
+    error: result?.message || result?.error || '当前没有可查回的回合。',
+    pending: kind === 'pending' || kind === 'uncertain',
+  };
+}
 function presentUnifiedReply(data) {
   if (unifiedResumeBtn) unifiedResumeBtn.hidden = false;
   if (data?.ok && data.reply && !data.duplicate && !unifiedSeen.has(data.turn_id)) {
@@ -1369,19 +1382,29 @@ function presentUnifiedReply(data) {
     while (unifiedSeen.size > 128) unifiedSeen.delete(unifiedSeen.values().next().value);
     unifiedPending = false;
     say(data.reply, Math.max(6, Math.min(30, data.reply.length / 5)));
-  } else if (data?.duplicate) { unifiedPending = false;say('这一回合已经显示过了。',3); }
-  else { unifiedPending = data?.pending === true;say(data?.error || '当前没有可查回的回合。',6); }
+  } else if (data?.duplicate) {
+    unifiedPending = false;
+    say('这一回合已经显示过了。', 3);
+  } else {
+    unifiedPending = data?.pending === true;
+    say(data?.error || '当前没有可查回的回合。', 6);
+  }
 }
-unifiedResumeBtn?.addEventListener('click',async()=>{
+unifiedResumeBtn?.addEventListener('click', async () => {
   if (sending) return;
-  sending=true;updateSendButton();
-  try {presentUnifiedReply(await window.pet.unifiedResume());}
-  catch {say('原回合暂时查不到，请稍后再试。',5);}
-  finally {sending=false;updateSendButton();}
+  sending = true;
+  updateSendButton();
+  try { presentUnifiedReply(v3ResultToUnified(await window.pet.companionResume())); }
+  catch { say('原回合暂时查不到，请稍后再试。', 5); }
+  finally { sending = false; updateSendButton(); }
 });
-window.pet?.unifiedState?.().then(value=>{
-  if (value?.selected && unifiedResumeBtn) {unifiedResumeBtn.hidden=false;unifiedPending=!!value.pendingRequestId;}
-}).catch(()=>{});
+// 只有选了「陪伴设备（达妮娅核心）」才亮出查回按钮；有待查回回合时提醒
+Promise.all([window.pet?.backendState?.(), window.pet?.companionState?.()]).then(([bs, cs]) => {
+  if (bs?.backend === 'unified' && unifiedResumeBtn) {
+    unifiedResumeBtn.hidden = false;
+    unifiedPending = !!cs?.pendingRequestId;
+  }
+}).catch(() => {});
 
 function updateSendButton() {
   sendBtn.disabled = sending;

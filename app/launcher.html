@@ -40,10 +40,7 @@
     #stateSyncStatus { font-weight: 600; }
     #stateSyncStatusCompact { font-size: 11.5px; line-height: 1.4; margin: 0 0 8px; padding: 6px 8px; border-radius: 6px; background: #ebe8f5; color: #4c4a66; }
     #stateSyncCredentialState { color: #777; font-size: 11px; }
-    #unifiedBox { padding: 9px; margin-top: 8px; border: 1px solid #d8d2e8; border-radius: 8px; background: #fff; }
-    #unifiedBundle { box-sizing: border-box; width: 100%; margin-top: 6px; padding: 8px; resize: vertical; font: 12px monospace; }
-    #unifiedMessage, #unifiedBinding { overflow-wrap: anywhere; }
-    #unifiedBox button { padding: 7px 5px; font-size: 12px; }
+    #companionBox button { padding: 7px 5px; font-size: 12px; }
   </style>
 </head>
 <body>
@@ -81,21 +78,8 @@
     <button id="openSettings" class="ghost" style="flex:1">⚙️ 打开独立 AI 设置（配 API Key / 模型 / 语音）</button>
   </div>
 
-  <section id="unifiedBox" hidden aria-label="日记与核心统一聊天配对">
-    <h2>日记＋核心统一聊天</h2>
-    <p class="hint">在日记管理页的“桌宠连接”中选择已有核心用户并签发配对资料，再粘贴到这里。</p>
-    <label class="skip"><input type="checkbox" id="unifiedEnabled"> 启用统一聊天连接</label>
-    <div class="row"><input id="unifiedBaseURL" type="text" autocomplete="off" spellcheck="false" placeholder="手机服务地址，例如 http://192.168.1.2:6196" style="flex:1"></div>
-    <textarea id="unifiedBundle" rows="3" autocomplete="off" spellcheck="false" aria-label="一次性统一聊天配对资料" placeholder="粘贴完整配对资料；已保存时留空即可"></textarea>
-    <p id="unifiedBinding" class="hint">尚未读取配对状态。</p>
-    <div class="row"><button id="unifiedSave" type="button">保存配对</button><button id="unifiedConnect" type="button">检查连接</button></div>
-    <div class="row"><button id="unifiedDisconnect" type="button" class="ghost">暂停连接</button><button id="unifiedClear" type="button" class="ghost" style="flex:1">清除已保存凭据</button></div>
-    <p id="unifiedMessage" class="hint" aria-live="polite"></p>
-    <p class="hint">当前支持统一文本聊天。此模式暂停旧版状态同步；主动事件和语音将在后续阶段接入。</p>
-  </section>
-
-  <h2 id="companionHeading">陪伴设备 v3（新核心）</h2>
-  <section id="companionBox" aria-label="陪伴设备 v3 配对">
+  <h2 id="companionHeading" hidden>陪伴设备（达妮娅核心）</h2>
+  <section id="companionBox" hidden aria-label="陪伴设备配对">
     <p class="hint">在达妮娅核心面板的「聊天与设备」页签发一次性设备凭据，把服务地址与凭据填在这里。凭据只在本机加密保存（safeStorage）。</p>
     <div class="row"><input data-companion="base" type="text" autocomplete="off" spellcheck="false" placeholder="服务地址，例如 http://192.168.3.23:6798" style="flex:1"></div>
     <div class="row"><input data-companion="credential" type="password" autocomplete="new-password" placeholder="一次性设备凭据（denia3. 开头）" style="flex:1"></div>
@@ -149,7 +133,6 @@
   </div>
   <p id="note"></p>
 
-  <script src="./unified-chat-launcher.js"></script>
   <script>
     const SIZE_LABELS = { mini: '迷你（440×580，角落里小小一只）', standard: '标准（660×860，默认）', large: '大（880×1150，看得更清楚）' };
     const FORM_DOTS = { red: '#e86a6a', blue: '#6a8fe8', solar5: '#e8b46a', white: '#aab2d1' };
@@ -159,7 +142,7 @@
       dsh: '你的自研后端（功能上限最高：主动搭话/远端语音/屏幕许可）。后端需实现 5 个接口，装法见 docs/接入预设-DSH-bot.md。',
       astrbot: '现成 bot 框架 AstrBot。需要在 bot 机器装本仓库 presets/astrbot 插件，装法见 docs/接入预设-AstrBot.md。',
       maibot: '麦麦（人格/记忆系统）。需要在 bot 机器跑本仓库 presets/maibot 适配层，装法见 docs/接入预设-MaiBot.md。',
-      unified: '使用日记与核心的统一角色、历史和记忆。先在下方保存配对，再启动或应用。',
+      unified: '使用达妮娅核心的统一角色、历史和记忆。先在下方「陪伴设备」保存配对，再启动或应用。',
     };
     let state = null;
 
@@ -248,7 +231,9 @@
           const isUnified = key === 'unified';
           document.getElementById('bridgeBox').hidden = isStandalone || isUnified;
           document.getElementById('standaloneBox').hidden = !isStandalone;
-          document.getElementById('unifiedBox').hidden = !isUnified;
+          // 统一聊天 = 陪伴设备 v3：配对区块只在选中它时出现；此模式暂停手机状态同步
+          document.getElementById('companionHeading').hidden = !isUnified;
+          document.getElementById('companionBox').hidden = !isUnified;
           document.getElementById('stateSyncBox').hidden = isUnified;
           document.getElementById('stateSyncHeading').hidden = isUnified;
           document.getElementById('backendHint').textContent = BACKEND_HINTS[key] || '';
@@ -266,10 +251,6 @@
       }
 
       await initStateSync();
-      await window.DeniaUnifiedLauncher?.init();
-      if (document.querySelector('input[name="backend"]:checked')?.value === 'unified') {
-        document.getElementById('stateSyncStatusCompact').textContent = '统一聊天：请保存配对并检查连接。';
-      }
     }
     init();
 
