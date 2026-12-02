@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('pet', {
+  modelState: value => ipcRenderer.send('pet:model-state', value),
   hitRect: (rect) => ipcRenderer.send('pet:hit-rect', rect),
   setInteractive: (v) => ipcRenderer.send('pet:set-interactive', v),
   setWindowOffset: (dy) => ipcRenderer.send('pet:window-offset', dy),

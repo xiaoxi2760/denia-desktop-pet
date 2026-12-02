@@ -41,30 +41,76 @@
     #stateSyncStatusCompact { font-size: 11.5px; line-height: 1.4; margin: 0 0 8px; padding: 6px 8px; border-radius: 6px; background: #ebe8f5; color: #4c4a66; }
     #stateSyncCredentialState { color: #777; font-size: 11px; }
     #companionBox button { padding: 7px 5px; font-size: 12px; }
+    * { box-sizing: border-box; }
+    body { display: flex; flex-direction: column; height: 100vh; padding: 0; overflow: hidden; background: #faf8f8; color: #342b3c; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 24px; border-bottom: 1px solid #e6dfe5; }
+    h1 { font-size: 19px; font-weight: 650; }
+    nav { display: flex; padding: 3px; background: #ece6ed; border-radius: 9px; }
+    nav button { white-space: nowrap; padding: 6px 14px; font-size: 13px; background: transparent; color: #655c6b; }
+    nav button:hover, nav button[aria-pressed="true"] { background: white; color: #553654; }
+    main { overflow-y: auto; flex: 1; min-height: 0; padding: 0 24px 16px; }
+    h2 { margin: 16px 0 8px; font-size: 14px; color: #433646; }
+    .opts { gap: 8px; }
+    .opt { position: relative; align-items: center; border-color: #dfd6df; border-radius: 9px; }
+    .opt:has(input:checked) { border-color: #94698e; box-shadow: inset 0 0 0 1px #94698e; background: #fff9fd; }
+    .opt input, label.skip input { accent-color: #81567c; }
+    #forms, #sizes { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); }
+    #forms[data-count="3"] { grid-template-columns: repeat(3,minmax(0,1fr)); }
+    #forms .opt { display: grid; grid-template-columns: 1fr; overflow: hidden; padding: 0; gap: 0; transition: border-color .16s ease, box-shadow .16s ease; }
+    #forms .opt:has(input:checked) { box-shadow: inset 0 0 0 1px #94698e, 0 4px 12px rgba(117,76,113,.16); }
+    #forms .opt input { position: absolute; top: 5px; right: 6px; z-index: 1; }
+    #forms img { width: 100%; height: clamp(80px,17vh,120px); object-fit: contain; object-position: center bottom; background: linear-gradient(135deg,#f4e6e8,#e4dfed); }
+    #forms img.cover-art { height: clamp(132px,23vh,170px); object-fit: cover; object-position: center center; background: #1d1728; display: block; }
+    #forms .opt:has(img.cover-art) input { top: 7px; right: 7px; filter: drop-shadow(0 0 2px rgba(255,255,255,.92)); }
+    #forms .opt:has(img.cover-art) .t { text-align: center; padding: 8px 10px; font-size: 13.5px; }
+    #forms .t { padding: 7px 10px; font-weight: 600; }
+    #dprs,#phys { grid-template-columns: repeat(3,minmax(0,1fr)); }
+    .opt .d { color: #6e6372; }
+    footer { border-top: 1px solid #e4dce4; background: #fff; padding: 10px 24px 14px; }
+    .footline { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .btns, label.skip { margin: 0; }
+    .btns button { flex: none; padding: 9px 16px; white-space: nowrap; }
+    #launch { background: #754c71; min-width: 102px; }
+    #launch:disabled { opacity: .55; cursor: wait; }
+    #note { min-height: 0; margin: 0 0 7px; color: #68556c; }
+    #note:empty { display: none; }
+    #connections { padding-top: 12px; }
+    @media (max-width: 560px) {
+      header,footer { padding: 10px 12px; } main { padding-inline: 12px; }
+      #forms,#sizes,#forms[data-count="3"] { grid-template-columns: repeat(2,minmax(0,1fr)); }
+      .footline { flex-wrap: wrap; } nav button { padding: 5px 9px; }
+    }
   </style>
 </head>
 <body>
-  <h1>娅娅 · 启动器</h1>
-  <p class="tip">选好再叫她出来。这些选择随时能在托盘「启动选项…」里改。</p>
-  <p id="stateSyncStatusCompact" aria-live="polite">手机状态：状态同步未启用</p>
-
-  <h2>模型</h2>
+  <header><h1>娅娅 · 启动器</h1>
+    <nav aria-label="启动器设置">
+      <button type="button" id="showAppearance" aria-controls="appearance" aria-pressed="true">桌宠外观</button>
+      <button type="button" id="showConnections" aria-controls="connections" aria-pressed="false">连接设置</button>
+    </nav>
+  </header>
+  <main><section id="appearance">
+  <h2>选择装扮</h2>
   <div class="opts two" id="forms"></div>
 
-  <h2>窗口大小</h2>
+  <h2>初始窗口大小</h2>
   <div class="opts" id="sizes"></div>
 
-  <h2>画质（渲染精细度）</h2>
+  <p class="hint">尺寸已按当前屏幕限高折算。启动后可用角色旁的滑块微调。</p>
+  <h2>渲染画质</h2>
   <div class="opts" id="dprs"></div>
 
   <h2>衣服头发飘动（物理）</h2>
   <div class="opts" id="phys"></div>
 
-  <h2>大脑（跟谁说话）</h2>
+  </section>
+  <section id="connections" hidden>
+  <p id="stateSyncStatusCompact" aria-live="polite">手机状态：状态同步未启用</p>
+  <h2>对话后端</h2>
   <div class="opts two" id="backends"></div>
   <div id="bridgeBox" class="vg" style="margin-top: 6px">
     <div class="row">
-      <input id="consoleToken" placeholder="密钥 consoleToken（与后端一致）" style="flex:1">
+      <input type="password" autocomplete="off" id="consoleToken" placeholder="密钥 consoleToken（与后端一致）" style="flex:1">
       <input id="ownerQQ" placeholder="主人标识（如 QQ 号）" style="flex:1">
     </div>
     <div class="row">
@@ -124,24 +170,38 @@
     <p class="hint">连接仅同步活动和情绪；聊天和语音继续使用原设置。</p>
   </section>
 
-  <label class="skip"><input type="checkbox" id="skip"> 下次不再显示，直接按这些选择启动</label>
-
-  <div class="btns">
-    <button class="ghost" id="quit">退出</button>
-    <button class="ghost" id="restart" hidden>🔄 重启</button>
-    <button id="launch">🚀 启动</button>
-  </div>
-  <p id="note"></p>
+  </section></main>
+  <footer>
+    <p id="note" role="status"></p>
+    <div class="footline">
+      <label class="skip"><input type="checkbox" id="skip"> 下次直接启动</label>
+      <div class="btns">
+        <button class="ghost" id="quit">退出</button>
+        <button class="ghost" id="restart" hidden>重启</button>
+        <button id="launch" disabled>启动桌宠</button>
+      </div>
+    </div>
+  </footer>
 
   <script>
-    const SIZE_LABELS = {
-      pocket: '口袋（360×480，角落里小小一只·默认）',
-      mini: '迷你（440×580，稍大一点）',
-      standard: '标准（660×860）',
-      large: '大（880×1150，看得更清楚）',
+    const SIZE_LABELS = { micro: '袖珍', compact: '小巧', pocket: '口袋', mini: '迷你', standard: '标准', large: '大号' };
+    const FORM_LABELS = {
+      red: '白娅娅 · 绒袖', blue: '黑娅娅', solar5: 'Solar5 打歌服', white: '白裙绷带',
+      lily: '莉莉', lily_nurse: '护士莉莉', lily_tights: '黑丝莉莉',
     };
-    const FORM_DOTS = { red: '#e86a6a', blue: '#6a8fe8', solar5: '#e8b46a', white: '#aab2d1' };
-    // 大脑预设说明：三套 bot 对桌宠走同一套桥接协议，区别是后端是谁/怎么装（docs/接入预设-*.md）
+    const COVER_ART_FORMS = new Set(['lily', 'lily_nurse', 'lily_tights']);
+    let backendEdited = false;
+    function showSection(appearance) {
+      document.getElementById('appearance').hidden = !appearance;
+      document.getElementById('connections').hidden = appearance;
+      document.getElementById('showAppearance').setAttribute('aria-pressed', String(appearance));
+      document.getElementById('showConnections').setAttribute('aria-pressed', String(!appearance));
+    }
+    document.getElementById('showAppearance').addEventListener('click', () => showSection(true));
+    document.getElementById('showConnections').addEventListener('click', () => showSection(false));
+    for (const id of ['backends', 'bridgeBox']) {
+      document.getElementById(id).addEventListener('input', () => { backendEdited = true; });
+    }
     const BACKEND_HINTS = {
       standalone: '不经过任何后端：她直接连一个 OpenAI 兼容接口说话（API Key 在「独立 AI 设置」里配）。',
       dsh: '你的自研后端（功能上限最高：主动搭话/远端语音/屏幕许可）。后端需实现 5 个接口，装法见 docs/接入预设-DSH-bot.md。',
@@ -153,6 +213,7 @@
 
     function radioGroup(el, name, items, current, withDesc) {
       el.innerHTML = '';
+      if (name === 'form' && el.dataset) el.dataset.count = String(items.length);
       for (const it of items) {
         const lab = document.createElement('label');
         lab.className = 'opt';
@@ -163,9 +224,22 @@
         input.checked = String(it.key) === String(current);
         const t = document.createElement('span');
         t.className = 't';
-        t.innerHTML = (it.dot ? `<span class="dot" style="background:${it.dot}"></span>` : '')
-          + it.label + (withDesc && it.desc ? `<span class="d">${it.desc}</span>` : '');
-        lab.append(input, t);
+        t.textContent = it.label;
+        lab.append(input);
+        if (name === 'form') {
+          const portrait = document.createElement('img');
+          portrait.alt = '';
+          if (COVER_ART_FORMS.has(it.key)) portrait.className = 'cover-art';
+          portrait.src = './portraits/' + encodeURIComponent(it.key) + '.webp';
+          lab.append(portrait);
+        }
+        if (withDesc && it.desc) {
+          const d = document.createElement('span');
+          d.className = 'd';
+          d.textContent = it.desc;
+          t.append(d);
+        }
+        lab.append(t);
         el.append(lab);
       }
     }
@@ -189,11 +263,11 @@
         if (h1) h1.textContent = document.title;
       }
       radioGroup(document.getElementById('forms'), 'form',
-        state.forms.map((f) => ({ key: f.key, label: f.label, desc: f.desc, dot: FORM_DOTS[f.key] || '#999' })),
-        cfg.form || 'red', true);
+        state.forms.map((f) => ({ key: f.key, label: FORM_LABELS[f.key] || f.label })),
+        cfg.form || state.forms[0]?.key || 'red', true);
       radioGroup(document.getElementById('sizes'), 'size',
-        state.sizes.map((s) => ({ key: s, label: SIZE_LABELS[s] || s })),
-        cfg.size || 'pocket', false);
+        state.sizes.map((s) => ({ key: s, label: SIZE_LABELS[s] || s, desc: state.sizeHints?.[s] })),
+        cfg.size || 'pocket', true);
       radioGroup(document.getElementById('dprs'), 'dpr',
         state.dprs.map((d) => ({ key: d.value, label: d.label, desc: d.desc })),
         cfg.dpr ?? 2, true);
@@ -201,10 +275,11 @@
         state.phys.map((p) => ({ key: p.key, label: p.label, desc: p.desc })),
         cfg.phys || 'off', true);
       document.getElementById('skip').checked = !!cfg.skip;
+      document.getElementById('launch').disabled = false;
       if (state.running) {
-        document.getElementById('launch').textContent = '应用（她正在运行）';
+        document.getElementById('launch').textContent = '应用设置';
         document.getElementById('restart').hidden = false;
-        document.getElementById('note').textContent = '桌宠正在运行：点「应用」立即换形态/大小/画质（换模型会整页重载，对话重新开始）；「重启」会关掉整个程序再自动起来；这个窗口启动后会缩到后台，托盘、右键她本人、或再双击一次启动程序都能唤出来。';
+        document.getElementById('note').textContent = '更换装扮、画质或物理效果会重新加载角色。';
       }
 
       // ── 大脑（对话后端）预设 ──
@@ -243,7 +318,7 @@
           document.getElementById('stateSyncHeading').hidden = isUnified;
           document.getElementById('backendHint').textContent = BACKEND_HINTS[key] || '';
           if (!isStandalone) {
-            document.getElementById('bridgeStatus').textContent = b.bridgeOk
+            document.getElementById('bridgeStatus').textContent = key !== b.backend ? '应用后检查连接。' : b.bridgeOk
               ? '● 已连上这个后端 ✓（可以直接说话了）'
               : '● 现在连不上——后端还没跑起来，或密钥/端口不一致（选好预设点启动后再试）';
           }
@@ -428,7 +503,7 @@
       const dpr = pick('dpr');
       // 先保存大脑预设（独立/桥接 + 桥接参数），再按启动器选择启动
       const backend = document.querySelector('input[name="backend"]:checked')?.value || 'standalone';
-      window.pet.backendSave?.({
+      if (backendEdited && pick('backend')) window.pet.backendSave?.({
         backend,
         consoleToken: document.getElementById('consoleToken').value,
         ownerQQ: document.getElementById('ownerQQ').value,
@@ -436,6 +511,7 @@
         sshHost: document.getElementById('sshHost').value,
       });
       window.pet.launcherLaunch({
+        backendEdited,
         form: pick('form') || 'red',
         size: pick('size') || 'pocket',
         dpr: dpr === null ? 2 : Number(dpr),

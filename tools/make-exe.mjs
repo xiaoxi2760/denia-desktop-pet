@@ -94,9 +94,9 @@ if (fs.existsSync(rcedit)) {
 fs.writeFileSync(path.join(OUT, '使用说明.txt'), [
   '娅娅 · 桌面宠物（免安装版）',
   '',
-  '· 本包有三位角色，可**同时运行**（各自独立托盘/配置/记忆）：',
+  '· 本包有四位角色，可**同时运行**（各自独立托盘/配置/记忆）：',
   '  双击「娅娅.exe」= 娅娅（默认）',
-  '  双击「启动爱弥斯.cmd」= 爱弥斯    双击「启动西格莉卡.cmd」= 西格莉卡',
+  '  双击「启动爱弥斯.cmd」= 爱弥斯    双击「启动西格莉卡.cmd」= 西格莉卡    双击「启动莉莉.cmd」= 莉莉',
   '· 先出启动器：选形态、窗口大小、画质、物理和大脑（跟谁说话）再叫她出来。',
   '  启动器启动后会缩到后台，托盘菜单、右键她本人、或再双击一次都能唤出来。',
   '· 她是透明置顶窗口，不进任务栏（桌宠的常态）。',
@@ -111,8 +111,12 @@ fs.writeFileSync(path.join(OUT, '使用说明.txt'), [
 ].join('\r\n'));
 
 // 各角色的独立启动入口（包内）：cmd 用通配符找 exe，内容保持纯 ASCII（本项目 cmd 规约）
-for (const pet of [['aimisi', 'Aimisi'], ['sigrid', 'Sigrid']]) {
-  fs.writeFileSync(path.join(OUT, `启动${pet[0] === 'aimisi' ? '爱弥斯' : '西格莉卡'}.cmd`), [
+fs.writeFileSync(path.join(OUT, '桌宠总管理器.cmd'), [
+  '@echo off', 'cd /d "%~dp0"', 'for %%f in ("%~dp0*.exe") do start "" "%%f" --pet-manager', '',
+].join('\r\n'));
+const PET_CMD_NAMES = { aimisi: '爱弥斯', sigrid: '西格莉卡', lily: '莉莉' };
+for (const pet of [['aimisi', 'Aimisi'], ['sigrid', 'Sigrid'], ['lily', 'Lily']]) {
+  fs.writeFileSync(path.join(OUT, `启动${PET_CMD_NAMES[pet[0]]}.cmd`), [
     '@echo off',
     `rem Launch ${pet[1]} desktop pet (independent instance: own tray/config/memory).`,
     'cd /d "%~dp0"',

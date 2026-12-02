@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'">
+<title>桌宠总管理器</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#faf7f7;color:#382f3b;font:14px/1.5 "Microsoft YaHei",sans-serif}
+main{max-width:1040px;margin:auto;padding:22px 28px}header{display:flex;align-items:baseline;justify-content:space-between;border-bottom:1px solid #dfd5df;padding-bottom:12px;margin-bottom:18px}
+h1{font-size:22px;margin:0}#count{color:#756a79;font-size:13px}
+#roles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+article{background:white;border:1px solid #e3dce4;border-radius:13px;overflow:hidden}
+.intro{display:flex;align-items:center;gap:16px;background:linear-gradient(120deg,#f2e6ec,#f5f1f6);height:120px;padding-right:8px}
+article:nth-child(2) .intro{background:linear-gradient(120deg,#e4eef2,#f4f6f7)}
+article:nth-child(3) .intro{background:linear-gradient(120deg,#eee9dd,#faf7ef)}
+article:nth-child(4) .intro{background:linear-gradient(120deg,#e9e4f4,#f5f1fa)}
+img{width:41%;height:100%;object-fit:contain;object-position:center bottom}
+h2{font-size:19px;margin:0 0 6px}.state{margin:0;color:#675b6c;font-size:13px}.state::before{content:"";display:inline-block;width:7px;height:7px;background:#aaa1ae;border-radius:50%;margin-right:6px}.live::before{background:#458264}
+.actions{display:flex;gap:7px;align-items:center;padding:11px}button{font:inherit;border:1px solid #ddd2de;background:#fff;color:#534458;border-radius:7px;padding:5px 11px;cursor:pointer}button.primary{background:#795572;color:white;border-color:#795572}button:disabled{opacity:.55;cursor:default}button.quit{margin-left:auto}
+#message{font-size:13px;color:#8a3757}.actions button:focus-visible{outline:2px solid #614464;outline-offset:2px}
+@media(max-width:600px){main{padding:16px}#roles{grid-template-columns:1fr}.intro{height:100px}}
+</style>
+</head>
+<body><main><header><h1>桌宠总管理器</h1><span id="count"></span></header>
+<section id="roles" aria-label="桌宠角色"></section><p id="message" role="status"></p>
+<template id="card"><article><div class="intro"><img alt=""><div><h2></h2><p class="state"></p></div></div>
+<div class="actions"><button class="primary" data-action="start">启动</button><button data-action="settings">启动设置</button><button data-action="quit" class="quit">退出</button></div></article></template>
+</main><script src="manager.js"></script></body></html>

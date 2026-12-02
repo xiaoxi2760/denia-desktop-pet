@@ -22,11 +22,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // 娅娅是不带参数的默认角色，沿用原 userData 与 config.local.json，完全向后兼容。
 const PET_ARG = process.argv.find((a) => a.startsWith('--pet='));
 const petIdRaw = (PET_ARG ? PET_ARG.slice(6) : 'yaya').trim();
-const PETS = {
-  yaya: { name: '娅娅', forms: ['red', 'blue', 'solar5', 'white'] },
-  aimisi: { name: '爱弥斯', forms: ['aimisi'] },
-  sigrid: { name: '西格莉卡', forms: ['sigrid'] },
-};
+const { PETS, announce, launchInstance } = require('./role-registry.cjs');
 const PET_ID = PETS[petIdRaw] ? petIdRaw : 'yaya';
 const PET = PETS[PET_ID];
 try {
@@ -459,11 +455,12 @@ let voiceMode = 'hold';      // 'hold' 按住说话 | 'hands' 免提对话
 // 换装（2026-10-25）：形态列表与渲染层 FORMS 的键保持一致（app/main.js）。
 // 当前值由渲染层 boot 时的 ui-state 上报同步——localStorage 记忆的形态只有渲染层知道。
 // 显示名按用户叫法定稿（2026-10-25）：red=白娅娅、blue=黑娅娅（键名保留历史值，只改显示）。
-// 全部形态注册（达妮娅 4 套 + 两个新角色各 1 套）；每个角色实例只见自己的形态集
-const FORM_KEYS_ALL = ['red', 'blue', 'solar5', 'white', 'aimisi', 'sigrid'];
+// 全部形态注册（达妮娅 4 套 + 爱弥斯/西格莉卡各 1 套 + 莉莉 3 套）；每个角色实例只见自己的形态集
+const FORM_KEYS_ALL = ['red', 'blue', 'solar5', 'white', 'aimisi', 'sigrid', 'lily', 'lily_nurse', 'lily_tights'];
 const FORM_LABELS = {
   red: '白娅娅（默认）', blue: '黑娅娅', solar5: 'Solar5娅娅', white: '白裙绷带娅娅',
   aimisi: '爱弥斯', sigrid: '西格莉卡',
+  lily: '莉莉', lily_nurse: '护士莉莉', lily_tights: '黑丝莉莉',
 };
 const FORM_KEYS = PET.forms.filter((k) => FORM_KEYS_ALL.includes(k));
 // 本角色的默认形态（娅娅=red，新角色=自己唯一那套）——normalize/查询串的兜底都用它
@@ -546,6 +543,8 @@ function registerProtocol() {
 // 配置存 userData/launcher.json（主进程持有：托盘换装、启动器、直启三条路径都写这里，
 // 避免和渲染层 localStorage 各记各的）。skip=true 时下次直接按记忆启动。
 const LAUNCHER_SIZES = {
+  micro: [208, 276],
+  compact: [280, 372],
   pocket: [360, 480],    // 2026-11-15：新增小档（比例 0.75，可视宽度 ≈10.3 模型单位，张臂 8.8 不出框）
   mini: [440, 580],
   standard: [660, 860],
@@ -622,6 +621,9 @@ const LAUNCHER_FORMS = [
   { key: 'white', label: '白裙绷带娅娅', desc: '含 4096 贴图，内存约为白娅娅 5.9 倍' },
   { key: 'aimisi', label: '爱弥斯', desc: '鸣潮新角色，独立桌宠（--pet=aimisi 实例）' },
   { key: 'sigrid', label: '西格莉卡', desc: '鸣潮新角色，独立桌宠（--pet=sigrid 实例）' },
+  { key: 'lily', label: '莉莉', desc: '鸣潮莉莉原皮（1.05），1024 贴图档' },
+  { key: 'lily_nurse', label: '护士莉莉', desc: '鸣潮莉莉护士服（1.1），1024 贴图档' },
+  { key: 'lily_tights', label: '黑丝莉莉', desc: '透肉黑丝裤袜 + 紫色高跟凉鞋，1024 贴图档' },
 ].filter((f) => FORM_KEYS.includes(f.key));
 const LAUNCHER_DPRS = [
   { value: 1.25, label: '流畅', desc: '渲染上限 1.25x，最省显存' },
@@ -672,15 +674,22 @@ function petQueryFromCfg(cfg) {
 }
 
 function showLauncher() {
-  if (launcherWin && !launcherWin.isDestroyed()) { launcherWin.show(); launcherWin.focus(); return; }
+  if (launcherWin && !launcherWin.isDestroyed()) {
+    if (!launcherWin.isVisible()) launcherWin.webContents.reload();
+    launcherWin.show();
+    launcherWin.focus();
+    return;
+  }
+  const { width, height } = screen.getPrimaryDisplay().workArea;
   launcherWin = new BrowserWindow({
-    width: 480,
-    height: 640,
+    width: Math.min(760, width),
+    height: Math.min(708, height),
+    minWidth: Math.min(420, width),
+    minHeight: Math.min(380, height),
     title: PET.name + ' · 启动器',
     icon: path.join(ROOT, 'assets', 'icon.ico'),
     autoHideMenuBar: true,
-    resizable: false,
-    maximizable: false,
+    resizable: true,
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -688,22 +697,35 @@ function showLauncher() {
       nodeIntegration: false,
     },
   });
-  launcherWin.once('ready-to-show', () => launcherWin.show());
+  launcherWin.once('ready-to-show', () => { launcherWin.show(); launcherWin.focus(); });
   launcherWin.on('closed', () => { launcherWin = null; });
   launcherWin.loadURL(`${SCHEME}://app/launcher.html`);
 }
 
-ipcMain.handle('pet:launcher-state', () => ({
-  petName: PET.name,
-  cfg: launcherCfg,
-  forms: LAUNCHER_FORMS,
-  sizes: Object.keys(LAUNCHER_SIZES),
-  dprs: LAUNCHER_DPRS,
-  phys: LAUNCHER_PHYS,
-  running: !!win,
-}));
+ipcMain.handle('pet:launcher-state', () => {
+  const area = win ? workAreaForBounds(win.getBounds()) : screen.getPrimaryDisplay().workArea;
+  const groups = [];
+  for (const [key, [width, height]] of Object.entries(LAUNCHER_SIZES)) {
+    const { w, h } = fitToScreen(width, height, area);
+    const previous = groups.at(-1);
+    if (previous && Math.abs(previous.w - w) < 8 && Math.abs(previous.h - h) < 8) {
+      previous.keys.push(key);
+    } else {
+      groups.push({ w, h, keys: [key] });
+    }
+  }
+  const sizes = groups.map(group => group.keys.includes(launcherCfg.size) ? launcherCfg.size : group.keys.at(-1));
+  const sizeHints = Object.fromEntries(sizes.map(key => {
+    const [width, height] = LAUNCHER_SIZES[key];
+    const { w, h } = fitToScreen(width, height, area);
+    return [key, w + ' × ' + h];
+  }));
+  return { petName: PET.name, cfg: launcherCfg, forms: LAUNCHER_FORMS, sizes, sizeHints,
+    dprs: LAUNCHER_DPRS, phys: LAUNCHER_PHYS, running: !!win };
+});
 
 ipcMain.on('pet:launcher-launch', (_e, raw) => {
+  const previous = launcherCfg;
   launcherCfg = normalizeLauncherCfg({ ...launcherCfg, ...(raw || {}) });
   writeLauncherCfg(launcherCfg);
   const query = petQueryFromCfg(launcherCfg);
@@ -713,28 +735,31 @@ ipcMain.on('pet:launcher-launch', (_e, raw) => {
     // 2026-11-16：这里原来直接 win.setSize(size)，绕过了屏幕比例上限；改为和创建/缩放
     // 同一条 fitToScreen，并按右下角（脚底）为锚点夹回工作区，避免"点一次启动就变大"。
     currentForm = launcherCfg.form;
-    try {
-      const b = win.getBounds();
-      const area = workAreaForBounds(b);
-      const extra = sitTallExtra > 0 ? Math.round((size[0] / 660) * 200) : 0;
-      const { w, h } = fitToScreen(size[0], size[1] + extra, area);
-      sitTallExtra = extra > 0 ? Math.max(0, Math.min(extra, h - Math.min(size[1], h))) : 0;
-      setPetBounds(clampBoundsToArea(area, {
-        x: b.x + b.width - w,
-        y: b.y + b.height - h,
-        width: w,
-        height: h,
-      }));
-      anchorY = win.getPosition()[1] - poseWindowDy;
-    } catch { /* 窗口正在关闭/被系统改动时忽略这一帧 */ }
-    try { win.loadURL(`${SCHEME}://app/index.html${query ? '?' + query : ''}`); } catch { /* 窗口已关就算了 */ }
+    if (previous.size !== launcherCfg.size) {
+      try {
+        const b = win.getBounds();
+        const area = workAreaForBounds(b);
+        const extra = sitTallExtra > 0 ? Math.round((size[0] / 660) * 200) : 0;
+        const { w, h } = fitToScreen(size[0], size[1] + extra, area);
+        sitTallExtra = extra > 0 ? Math.max(0, Math.min(extra, h - Math.min(size[1], h))) : 0;
+        setPetBounds(clampBoundsToArea(area, {
+          x: b.x + b.width - w,
+          y: b.y + b.height - h,
+          width: w,
+          height: h,
+        }));
+        anchorY = win.getPosition()[1] - poseWindowDy;
+      } catch { /* 窗口正在关闭/被系统改动时忽略这一帧 */ }
+    }
+    if (petQueryFromCfg(previous) !== query || raw?.backendEdited === true) {
+      win.loadURL(`${SCHEME}://app/index.html?${query}`).catch(() => {});
+    }
     refreshTrayMenu();
   } else {
     createWindow({ size: launcherCfg.size, query });
   }
-  // 启动器不关闭，只隐藏（2026-10-25 用户点单）：驻留后台，方便随时换形态/重启/关闭。
-  // 唤出路径：托盘「启动选项…」、右键她本人、或再双击一次启动程序。
-  try { launcherWin?.hide(); } catch { /* 忽略 */ }
+  // 下次打开时重新读取当前桌宠的运行状态与装扮。
+  launcherWin?.hide?.();
 });
 
 ipcMain.on('pet:relaunch', () => {
@@ -942,7 +967,7 @@ function createWindow(opts = {}) {
   win.on('enter-full-screen', () => { try { win.setFullScreen(false); } catch { /* 忽略 */ } schedulePetBoundsGuard(); });
 
   win.loadURL(`${SCHEME}://app/index.html${opts.query ? '?' + opts.query : ''}`);
-  win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { stateSyncHitRect = null; hitRect = null; sizeAnchor = null; hoverControls = false; } });
+  win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { modelState = 'loading'; stateSyncHitRect = null; hitRect = null; sizeAnchor = null; hoverControls = false; } });
   win.on('closed', () => { win = null; stateSyncHitRect = null; });
 }
 
@@ -1008,6 +1033,7 @@ function refreshTrayMenu() {
     },
     { label: '锁定位置（防误拖）', type: 'checkbox', checked: posLocked, click: () => { if (win) win.webContents.send('pet:command', 'lock:toggle'); } },
     { type: 'separator' },
+    { label: '桌宠总管理器…', click: () => launchInstance(app, ['--pet-manager']).catch(() => {}) },
     { label: '🚀 启动选项…', click: () => showLauncher() },
     { label: '⚙️ 独立 AI 设置…', click: () => openSettingsWindow() },
     { type: 'separator' },
@@ -2303,14 +2329,29 @@ function configureConnectionsForBackend() {
 
 // 单实例锁按角色区分（additionalData 不同 = 不同的锁）：娅娅和爱弥斯可以同时跑，
 // 同一个角色重复启动则只聚焦已有实例。
-if (!app.requestSingleInstanceLock({ pet: PET_ID })) {
+let modelState = 'loading';
+ipcMain.on('pet:model-state', (event, value) => {
+  if (event.senderFrame === win?.webContents.mainFrame && ['running','error'].includes(value)) modelState = value;
+});
+function managedAction(action) {
+  if (action === 'quit') app.quit();
+  else if (action === 'settings') showLauncher();
+  else if (action === 'start') {
+    if (!win) createWindow({ size: launcherCfg.size, query: petQueryFromCfg(launcherCfg) });
+    else win.showInactive();
+    launcherWin?.hide();
+  } else return false;
+  return true;
+}
+const managerAction = process.argv.find(arg => arg.startsWith('--manager-action='))?.split('=')[1];
+if (!app.requestSingleInstanceLock({ pet: PET_ID, managerAction }) || managerAction === 'quit') {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, _argv, _cwd, data) => {
+    if (data?.pet === PET_ID && managedAction(data.managerAction)) return;
     // 藏着的她优先叫出来（恢复路径）；她可见时则唤出驻留的启动器（换形态/重启/关闭）
     if (win && !win.isVisible()) { win.showInactive(); return; }
-    if (launcherWin && !launcherWin.isDestroyed()) { launcherWin.show(); launcherWin.focus(); return; }
-    if (win) { win.showInactive(); }
+    showLauncher();
   });
   app.on('will-quit', () => {
     try { globalShortcut.unregisterAll(); } catch { /* 忽略 */ }
@@ -2369,6 +2410,12 @@ if (!app.requestSingleInstanceLock({ pet: PET_ID })) {
     try { globalShortcut.register('Ctrl+Alt+Y', () => toggleVisible()); } catch { /* 被占用就算了 */ }
     // 启动器（2026-10-25）：默认每次启动先选；勾选「下次直接启动」后按记忆直启。
     // 托盘的「启动选项…」随时能再打开它改选择。
+    const statusServer = announce(app.getPath('userData'), () => ({
+      state: win ? (win.isVisible() ? modelState : 'hidden') : 'options',
+      form: currentForm || launcherCfg.form, settings: !!launcherWin?.isVisible(),
+    }));
+    app.once('will-quit', () => statusServer.close());
+    if (managedAction(managerAction)) return;
     if (launcherCfg.skip) {
       createWindow({ size: launcherCfg.size, query: petQueryFromCfg(launcherCfg) });
     } else {

@@ -49,6 +49,7 @@ async function boot({ brokenStateClient = false, brokenModule = false, petId = '
   const context = {
     require(name) {
       if (name === 'electron') return electron;
+      if (name === './role-registry.cjs') return { ...fromApp(name), announce: () => ({ close() {} }) };
       if (name === 'node:fs') return fakeFs;
       if (name === 'node:child_process') return { spawn: (...args) => { blocked.push(args[0]); return new EventEmitter(); } };
       if (name === './companion-ipc.cjs') return { registerCompanionIpc: () => ({

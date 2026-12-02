@@ -45,10 +45,26 @@ const FORMS = {
     '西格莉卡',
     '西格莉卡.pmx',
   ],
+  // 独立桌宠：莉莉（主进程 --pet=lily，含原皮/护士服/黑丝裤袜三套装扮）
+  lily: [
+    '鸣潮_莉莉(修模绑骨后)',
+    '鸣潮_莉莉1.05',
+    '鸣潮_莉莉1.05.pmx',
+  ],
+  lily_nurse: [
+    '鸣潮_莉莉_护士服(修模绑骨后)',
+    '鸣潮_莉莉_护士服1.1',
+    '鸣潮_莉莉_护士服1.1.pmx',
+  ],
+  lily_tights: [
+    '鸣潮_莉莉_透明黑丝裤袜',
+    '莉莉_透明黑丝裤袜',
+    '【鸣潮】莉莉-透明黑丝裤袜_by_绿豆qwq.pmx',
+  ],
 };
 // 当前是哪个角色实例（主进程在页面 URL 带 ?pet=）：决定兜底默认形态与表情白名单。
 const PET_ID = params.get('pet') || 'yaya';
-const PET_DEFAULT_FORM = { yaya: 'red', aimisi: 'aimisi', sigrid: 'sigrid' };
+const PET_DEFAULT_FORM = { yaya: 'red', aimisi: 'aimisi', sigrid: 'sigrid', lily: 'lily' };
 const formFallback = PET_DEFAULT_FORM[PET_ID] || 'red';
 // 形态选择：URL ?form= 优先（托盘换装/调试用），否则用上次记住的选择，最后落回本角色默认。
 // 记在 localStorage：托盘换装是整页重载，重启后仍保持上次的形态。
@@ -107,11 +123,13 @@ window.__threeCamera = camera;      // 调试/自检用（把骨骼投影到屏�
 // 改成 ambient 主导 + 中低强度主光（抬高角度减脸影）+ 冷 rim 保留。?amb/?key/?rimlight 可覆盖。
 // 白娅娅的浅色绒袖和粉发需要较低的填充光，保留主光与阴影的层次。
 const furSleeveForm = formKey === 'red';
-scene.add(new THREE.AmbientLight(0xffffff, params.has('amb') ? Number(params.get('amb')) : (furSleeveForm ? 1.2 : 1.9)));
-const keyLight = new THREE.DirectionalLight(0xffffff, params.has('key') ? Number(params.get('key')) : (furSleeveForm ? 1.0 : 0.85));
-keyLight.position.set(0.35, 1.6, 1.4);
+const lilyForm = formKey === 'lily' || formKey === 'lily_nurse' || formKey === 'lily_tights';
+scene.add(new THREE.AmbientLight(0xffffff, params.has('amb') ? Number(params.get('amb')) : (lilyForm ? 1.12 : (furSleeveForm ? 1.2 : 1.9))));
+const keyLight = new THREE.DirectionalLight(lilyForm ? 0xfff8f0 : 0xffffff, params.has('key') ? Number(params.get('key')) : (lilyForm ? 1.15 : (furSleeveForm ? 1.0 : 0.85)));
+if (lilyForm) keyLight.position.set(0.65, 1.5, 1.35);
+else keyLight.position.set(0.35, 1.6, 1.4);
 scene.add(keyLight);
-const rimLight = new THREE.DirectionalLight(0xcfe0ff, params.has('rimlight') ? Number(params.get('rimlight')) : (furSleeveForm ? 0.35 : 0.5));
+const rimLight = new THREE.DirectionalLight(0xcfe0ff, params.has('rimlight') ? Number(params.get('rimlight')) : (lilyForm ? 0.42 : (furSleeveForm ? 0.35 : 0.5)));
 rimLight.position.set(-0.8, 0.6, -1.2);
 scene.add(rimLight);
 
@@ -2427,6 +2445,8 @@ const MORPH_ALLOW_BY_FORM = {
   //（本模型无「口」）、笑眼带 ASCII 加号；第 16 位补单眼眨眼 ウィンク２（备将来用）
   sigrid: ['まばたき', 'Left', 'Right', 'Up', 'Down',
     'あ', 'い', 'う', 'え', 'お', 'ああ', 'にこり', '照れ', 'びっくり', '笑い目+', 'ウィンク２'],
+  // 莉莉三套（1.05/护士服/黑丝裤袜）16 个表情名与达妮娅全同名（体检 16/16），直接复用
+  lily: DANIA_MORPHS, lily_nurse: DANIA_MORPHS, lily_tights: DANIA_MORPHS,
 };
 const MORPH_ALLOW = MORPH_ALLOW_BY_FORM[formKey] || DANIA_MORPHS;
 // 驱动逻辑用"角色中立名"（达妮娅名）调用，M() 按当前形态映射成实际名：
@@ -2435,6 +2455,7 @@ const MORPH_ALLOW = MORPH_ALLOW_BY_FORM[formKey] || DANIA_MORPHS;
 const MORPH_ALIASES_BY_FORM = {
   red: {}, blue: {}, solar5: {}, white: {}, aimisi: {},
   sigrid: { left: 'Left', right: 'Right', up: 'Up', down: 'Down', '口': 'ああ', '笑い目': '笑い目+' },
+  lily: {}, lily_nurse: {}, lily_tights: {},
 };
 const MORPH_ALIAS = MORPH_ALIASES_BY_FORM[formKey] || {};
 const M = (name) => MORPH_ALIAS[name] || name;
@@ -2467,9 +2488,9 @@ mmdLoader.load(
     // ?rim= 强度（0 关，默认 0.30）/?rimpow= 幂次（默认 2.6）/?rimcol= 十六进制颜色（默认暖白）。
     {
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      const rimStrength = params.has('rim') ? Number(params.get('rim')) : (furSleeveForm ? 0.14 : 0.30);
-      const rimPower = Number(params.get('rimpow')) || 2.6;
-      const rimColor = new THREE.Color(parseInt(params.get('rimcol') || 'fff1e0', 16));
+      const rimStrength = params.has('rim') ? Number(params.get('rim')) : (lilyForm ? 0.11 : (furSleeveForm ? 0.14 : 0.30));
+      const rimPower = Number(params.get('rimpow')) || (lilyForm ? 3.3 : 2.6);
+      const rimColor = new THREE.Color(parseInt(params.get('rimcol') || (lilyForm ? 'e8e2ff' : 'fff1e0'), 16));
       for (const material of materials) {
         if (!material?.uniforms?.rimStrength) continue;
         material.uniforms.rimStrength.value = rimStrength;
@@ -2492,16 +2513,16 @@ mmdLoader.load(
       // 修复（round7 四变体对比选定 I）：只压虹膜基层——toon 渐变关 + emissive 清零 +
       // color 压暗（0.75，round9 扫描 0.55/0.65/0.72/0.80 后按用户"略深了"反馈定值；
       // 0.55 偏深、0.80 略亮）。眼白层/高光层/睫毛全部不动（眼白保持纯白、高光保留"神"）。
-      // 规则按名字匹配虹膜基层：达妮娅管线 MI_Eye1/MI_Eye2、爱弥斯 MI_Eye、西格莉卡 Eye_
-      // （各模型虹膜基层都是 360 面 + Eye*_D 贴图，同构）。?iris=0.68 现场微调；
+      // 规则按名字匹配虹膜基层：达妮娅管线 MI_Eye1/MI_Eye2、爱弥斯 MI_Eye、西格莉卡 Eye_、莉莉 eye
+      // （各模型虹膜基层同构）。?iris=0.68 现场微调；
       // ?eyeflat=1 完全恢复原始行为。
       if (params.get('eyeflat') !== '1') {
-        const irisK = Number(params.get('iris')) || 0.75;
+        const irisK = Number(params.get('iris')) || (lilyForm ? 0.92 : 0.75);
         let irisMats = 0;
         for (const material of materials) {
           if (!material?.uniforms?.gradientMap) continue;
           const nm = (material.name || '').toLowerCase();
-          if (!/^(mi_eye\d*|eye_)$/.test(nm)) continue;
+          if (!/^(mi_eye\d*|eye_|eye)$/.test(nm)) continue;
           // 红形态的 Eye1_D 已绘制完整的深紫、青蓝与金环渐变。基层按原图显示，
           // 高光仍由原模型的独立材质绘制，避免场景填充光或色调映射二次改变眼色。
           if (furSleeveForm && nm === 'mi_eye1') {
@@ -2550,6 +2571,94 @@ mmdLoader.load(
         if (material.uniforms?.alphaTest) material.uniforms.alphaTest.value = 0.5; // ShaderMaterial 的 uniform 不会被 renderer 自动同步（refreshUniformsCommon 只管内置材质）
         material.needsUpdate = true;
       }
+    }
+    // 莉莉自发光归一化：压低整体发灰泛白（黑丝裤袜版原始 ambient=0.65 转线性约 0.076，与原皮 0.043 拉齐），眼瞳除外。
+    if (lilyForm) {
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        if (!material || !material.emissive) continue;
+        const nm = (material.name || '').toLowerCase();
+        if (nm === 'eye') continue;
+        const scale = material.emissive.r > 0.06 ? 0.45 : 0.78;
+        material.emissive.multiplyScalar(scale);
+        if (material.uniforms?.emissive?.value) material.uniforms.emissive.value.copy(material.emissive);
+      }
+    }
+    // 莉莉原皮/护士服头发叠加高光层防 Z-fighting：MI_Bangs1+/MI_Hair1+ 与底层发片共面且 95%~99% 透明，
+    // 关掉 depthWrite 并偏移深度，同时关闭重复描边，避免微动/开物理时整片头发高频闪烁。
+    if (formKey === 'lily' || formKey === 'lily_nurse') {
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        if (!material || (material.name !== 'MI_Bangs1+' && material.name !== 'MI_Hair1+')) continue;
+        material.depthWrite = false;
+        material.polygonOffset = true;
+        material.polygonOffsetFactor = -1;
+        material.polygonOffsetUnits = -1;
+        if (material.userData?.outlineParameters) material.userData.outlineParameters.visible = false;
+        material.needsUpdate = true;
+      }
+    }
+    // 莉莉黑丝裤袜版材质穿搭预设：three.js MMDLoader 不执行 PMX 材质表情（type=8），
+    // 这里直接按「黑丝裤袜 + 紫色高跟凉鞋（主裙保持不透明）」预设显隐对应材质，并隐藏其余未启用换装部件。
+    if (formKey === 'lily_tights') {
+      const HIDE_MATS = new Set(['素体_腰部裸肤', '下身_蕾丝内裤', '丝袜_白丝花纹过膝袜', '鞋履_白色系带短靴']);
+      const SHOW_MATS = new Set(['素体_腰部裤袜边', '下身_黑丝裤袜蕾丝', '丝袜_透肉黑丝腿部', '丝袜_透肉黑丝足部', '鞋履_紫色高跟凉鞋']);
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        if (!material) continue;
+        if (HIDE_MATS.has(material.name)) {
+          material.opacity = 0;
+          material.visible = false;
+          material.needsUpdate = true;
+        } else if (SHOW_MATS.has(material.name)) {
+          material.opacity = 1;
+          material.transparent = false;
+          material.visible = true;
+          material.needsUpdate = true;
+        } else if (material.opacity <= 0.001) {
+          // 其余未启用的透纱/裸足/换衣材质直接置不可见，避免幽灵描边或深度干扰
+          material.visible = false;
+          material.needsUpdate = true;
+        }
+      }
+      // 修复原模型「服饰_哥特宽袖」右侧 504 个顶点错绑到「左腕」骨骼的问题
+      const skelBones = mesh.skeleton?.bones || [];
+      const leftArmIdx = skelBones.findIndex((b) => b?.name === '左腕');
+      const rightArmIdx = skelBones.findIndex((b) => b?.name === '右腕');
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const sleeveMatIdx = mats.findIndex((m) => m?.name === '服饰_哥特宽袖');
+      const geom = mesh.geometry;
+      const posAttr = geom?.getAttribute('position');
+      const skinIndexAttr = geom?.getAttribute('skinIndex');
+      const skinWeightAttr = geom?.getAttribute('skinWeight');
+      const indexAttr = geom?.getIndex();
+      let fixedVerts = 0;
+      if (leftArmIdx >= 0 && rightArmIdx >= 0 && sleeveMatIdx >= 0 && posAttr && skinIndexAttr && skinWeightAttr) {
+        const seenVerts = new Set();
+        for (const g of geom.groups || []) {
+          if (g.materialIndex !== sleeveMatIdx) continue;
+          const end = g.start + g.count;
+          for (let i = g.start; i < end; i++) {
+            const vi = indexAttr ? indexAttr.getX(i) : i;
+            if (seenVerts.has(vi)) continue;
+            seenVerts.add(vi);
+            if (posAttr.getX(vi) >= -0.5) continue;
+            let changed = false;
+            const slots = [
+              [skinIndexAttr.getX(vi), skinWeightAttr.getX(vi), (v) => skinIndexAttr.setX(vi, v)],
+              [skinIndexAttr.getY(vi), skinWeightAttr.getY(vi), (v) => skinIndexAttr.setY(vi, v)],
+              [skinIndexAttr.getZ(vi), skinWeightAttr.getZ(vi), (v) => skinIndexAttr.setZ(vi, v)],
+              [skinIndexAttr.getW(vi), skinWeightAttr.getW(vi), (v) => skinIndexAttr.setW(vi, v)],
+            ];
+            for (const [idx, w, setter] of slots) {
+              if (idx === leftArmIdx && w > 0) {
+                setter(rightArmIdx);
+                changed = true;
+              }
+            }
+            if (changed) fixedVerts += 1;
+          }
+        }
+        if (fixedVerts > 0) skinIndexAttr.needsUpdate = true;
+      }
+      window.__sleeveFixCount = fixedVerts;
     }
     morphs = { dict: mesh.morphTargetDictionary || {}, inf: mesh.morphTargetInfluences || [] };
     if (params.get('morph') !== 'dense') sparseMorphController = createSparseMorphController(mesh);
@@ -2625,12 +2734,13 @@ mmdLoader.load(
       }
     }, 800);
     window.__ready = true;
+    window.pet?.modelState?.('running');
     window.__morphCount = Object.keys(morphs.dict).length;
     window.__boneCount = Object.keys(bones).length;
     status(`已加载 ${form[2]}\n顶点 ${mesh.geometry.attributes.position.count} · 骨骼 ${window.__boneCount} · 表情 ${window.__morphCount}`);
   },
   (ev) => { if (ev.total) status('加载中 ' + Math.round(ev.loaded / ev.total * 100) + '%'); },
-  (err) => { status('加载失败：' + (err?.message || err)); window.__error = String(err?.message || err); },
+  (err) => { window.pet?.modelState?.('error'); status('加载失败：' + (err?.message || err)); window.__error = String(err?.message || err); },
 );
 
 window.pet?.onCommand?.((cmd) => {
