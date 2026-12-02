@@ -134,7 +134,12 @@
   <p id="note"></p>
 
   <script>
-    const SIZE_LABELS = { mini: '迷你（440×580，角落里小小一只）', standard: '标准（660×860，默认）', large: '大（880×1150，看得更清楚）' };
+    const SIZE_LABELS = {
+      pocket: '口袋（360×480，角落里小小一只·默认）',
+      mini: '迷你（440×580，稍大一点）',
+      standard: '标准（660×860）',
+      large: '大（880×1150，看得更清楚）',
+    };
     const FORM_DOTS = { red: '#e86a6a', blue: '#6a8fe8', solar5: '#e8b46a', white: '#aab2d1' };
     // 大脑预设说明：三套 bot 对桌宠走同一套桥接协议，区别是后端是谁/怎么装（docs/接入预设-*.md）
     const BACKEND_HINTS = {
@@ -188,7 +193,7 @@
         cfg.form || 'red', true);
       radioGroup(document.getElementById('sizes'), 'size',
         state.sizes.map((s) => ({ key: s, label: SIZE_LABELS[s] || s })),
-        cfg.size || 'standard', false);
+        cfg.size || 'pocket', false);
       radioGroup(document.getElementById('dprs'), 'dpr',
         state.dprs.map((d) => ({ key: d.value, label: d.label, desc: d.desc })),
         cfg.dpr ?? 2, true);
@@ -432,7 +437,7 @@
       });
       window.pet.launcherLaunch({
         form: pick('form') || 'red',
-        size: pick('size') || 'standard',
+        size: pick('size') || 'pocket',
         dpr: dpr === null ? 2 : Number(dpr),
         phys: pick('phys') || 'off',
         skip: document.getElementById('skip').checked,

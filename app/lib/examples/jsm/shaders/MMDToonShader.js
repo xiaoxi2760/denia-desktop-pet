@@ -13,7 +13,7 @@
  *  * Add mmd_toon_matcap_fragment.
  */
 
-import { UniformsUtils, ShaderLib } from 'three';
+import { Color, UniformsUtils, ShaderLib } from 'three';
 
 const lights_mmd_toon_pars_fragment = /* glsl */`
 varying vec3 vViewPosition;
@@ -69,6 +69,15 @@ const mmd_toon_matcap_fragment = /* glsl */`
 #endif
 `;
 
+// 2026-11-15（denia）：可选的 fresnel 边缘光。PMX 材质没有 rim 槽，这里做成全局
+// uniform（rimStrength=0 时完全无效果、无渲染差异），由 app 侧按 ?rim= 调。
+// 注入点在 envmap_fragment（outgoingLight 已合成、matcap 之后、最终输出之前）。
+const mmd_toon_rim_fragment = /* glsl */`
+
+	float rimF = pow( 1.0 - saturate( dot( normalize( vViewPosition ), normalize( normal ) ) ), rimPower );
+	outgoingLight += rimColor * rimF * rimStrength;
+`;
+
 const MMDToonShader = {
 
 	name: 'MMDToonShader',
@@ -83,6 +92,12 @@ const MMDToonShader = {
 		ShaderLib.toon.uniforms,
 		ShaderLib.phong.uniforms,
 		ShaderLib.matcap.uniforms,
+		// 2026-11-15（denia）：fresnel rim（默认关：rimStrength=0）
+		{
+			rimColor: { value: new Color( 0xffffff ) },
+			rimStrength: { value: 0.0 },
+			rimPower: { value: 2.6 },
+		},
 	] ),
 
 	vertexShader:
@@ -105,6 +120,10 @@ const MMDToonShader = {
 						uniform sampler2D matcap;
 					#endif
 
+					uniform vec3 rimColor;
+					uniform float rimStrength;
+					uniform float rimPower;
+
 					#include <common>
 				`
 			)
@@ -126,6 +145,7 @@ const MMDToonShader = {
 				'#include <envmap_fragment>',
 				`
 					${mmd_toon_matcap_fragment}
+					${mmd_toon_rim_fragment}
 				`
 			)
 

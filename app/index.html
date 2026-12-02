@@ -21,6 +21,9 @@
       backdrop-filter: blur(6px); white-space: pre-wrap; text-align: center;
     }
     #bubble.show { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+    /* 动作播放期间（全身取景，头在窗口顶部）：气泡挪到左上角，别盖住脸（2026-11-15） */
+    body.motioning #bubble { top: 3%; left: 4%; max-width: 62%; text-align: left; }
+    body.motioning #bubble.show { transform: none; }
     #composer {
       position: fixed; left: 14px; right: 14px; bottom: 14px; display: none;
       gap: 8px; align-items: center;
@@ -57,18 +60,15 @@
       animation: micPulse 1.6s infinite;
     }
     #micBtn.handsfree.wait { background: rgba(200, 150, 40, 0.95); border-color: rgba(255, 220, 150, 0.9); }
-    /* 快速调大小：鼠标挨着她时出现（2026-10-11 用户点单） */
     #sizeCtl {
-      position: fixed; left: 40px; top: 40px; display: flex; flex-direction: column; gap: 6px;
-      opacity: 0; transition: opacity .15s ease; pointer-events: none; z-index: 60;
+      position: fixed; right: 10px; bottom: 10px; z-index: 60;
+      display: flex; align-items: center; gap: 8px; padding: 4px 10px;
+      background: rgba(39, 32, 49, .92); border-radius: 14px; color: white;
+      font: 12px "Microsoft YaHei", sans-serif; visibility: hidden;
     }
-    #sizeCtl.show { opacity: 0.94; pointer-events: auto; }
-    #sizeCtl button {
-      width: 30px; height: 30px; border-radius: 50%; border: 1px solid rgba(190, 160, 255, 0.65);
-      background: rgba(30, 22, 46, 0.85); color: #fff; font: 16px/1 "Microsoft YaHei", sans-serif;
-      cursor: pointer; padding: 0;
-    }
-    #sizeCtl button:hover { background: rgba(90, 60, 150, 0.95); }
+    #sizeCtl.show { visibility: visible; }
+    body.chat #sizeCtl { visibility: hidden; }
+    #sizeRange { width: 100px; height: 22px; margin: 0; accent-color: #cfaff2; cursor: pointer; }
     #petStatePanel {
       position: fixed; top: 12px; right: 12px; width: min(236px, calc(100vw - 24px));
       z-index: 80; color: #fff; font: 11px/1.45 "Microsoft YaHei", sans-serif;
@@ -97,10 +97,7 @@
   <canvas id="stage"></canvas>
   <div id="hud">加载中…</div>
   <div id="bubble"></div>
-  <div id="sizeCtl">
-    <button id="sizeUp" title="变大一点">＋</button>
-    <button id="sizeDown" title="变小一点">－</button>
-  </div>
+  <label id="sizeCtl">大小<input id="sizeRange" type="range" aria-label="桌宠大小" step="1"></label>
   <div id="petStatePanel" hidden aria-label="手机状态同步">
     <button id="petStateToggle" data-state-sync="toggle" type="button" aria-expanded="false">手机状态</button>
     <section id="petStateCard" data-state-sync="card" aria-live="polite" hidden>

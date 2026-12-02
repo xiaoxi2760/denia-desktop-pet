@@ -546,10 +546,74 @@ function registerProtocol() {
 // 配置存 userData/launcher.json（主进程持有：托盘换装、启动器、直启三条路径都写这里，
 // 避免和渲染层 localStorage 各记各的）。skip=true 时下次直接按记忆启动。
 const LAUNCHER_SIZES = {
+  pocket: [360, 480],    // 2026-11-15：新增小档（比例 0.75，可视宽度 ≈10.3 模型单位，张臂 8.8 不出框）
   mini: [440, 580],
   standard: [660, 860],
   large: [880, 1150],
 };
+// 首次启动选口袋档，已有档位仍按各自显示器的工作区限制。
+const DEFAULT_LAUNCHER_SIZE = 'pocket';
+// 当前档位的"基础宽度"：坐姿头顶留白、变大变小/角落窥视都以它为基准。
+// 以前这些地方硬编码 660（标准档宽），选 pocket/mini 档时留白会按错的比例算——统一走这里。
+function baseWidth() {
+  return (LAUNCHER_SIZES[launcherCfg.size] || LAUNCHER_SIZES[DEFAULT_LAUNCHER_SIZE])[0];
+}
+function baseHeight() {
+  return (LAUNCHER_SIZES[launcherCfg.size] || LAUNCHER_SIZES[DEFAULT_LAUNCHER_SIZE])[1];
+}
+// 屏幕占比上限（2026-11-15 用户反馈"经常占满屏幕"；2026-11-16 补宽度与外部改尺寸）：
+// 窗口高度永远 ≤ 工作区高度的 45%（用户红框实测 ≈43%），宽度同时 ≤ 工作区的 40%。
+// 两个方向取同一个缩小系数，取景比例不变。创建/启动器应用/托盘缩放/恢复默认/坐姿加高/
+// "看看屏幕"/鼠标拖边框/Win+方向键全走这里，托盘"大一点"点多少次都不会再占满屏幕。
+const MAX_WORKAREA_HEIGHT_RATIO = 0.45;
+const MAX_WORKAREA_WIDTH_RATIO = 0.4;
+const CORNER_MARGIN_X = 20;
+const CORNER_MARGIN_Y = 10;
+
+/** 窗口所在显示器的工作区（跨屏拖动后按当前屏限制，不再永远用主屏）。 */
+function workAreaForBounds(bounds) {
+  try {
+    if (bounds && typeof screen.getDisplayMatching === 'function') {
+      return screen.getDisplayMatching(bounds).workArea;
+    }
+  } catch { /* 旧版 Electron / 测试桩没有 getDisplayMatching，回落主屏 */ }
+  return screen.getPrimaryDisplay().workArea;
+}
+
+/** 等比压到工作区的比例上限内；只缩不放。 */
+function fitToScreen(w, h, area) {
+  const wa = (area && area.width > 0 && area.height > 0)
+    ? area
+    : screen.getPrimaryDisplay().workArea;
+  const safeW = Number.isFinite(w) && w > 0 ? w : 1;
+  const safeH = Number.isFinite(h) && h > 0 ? h : 1;
+  const capW = Math.max(1, Math.round(wa.width * MAX_WORKAREA_WIDTH_RATIO));
+  const capH = Math.max(1, Math.round(wa.height * MAX_WORKAREA_HEIGHT_RATIO));
+  const k = Math.min(1, capW / safeW, capH / safeH);
+  return { w: Math.max(1, Math.round(safeW * k)), h: Math.max(1, Math.round(safeH * k)) };
+}
+
+/** 把窗口完整夹回工作区（尺寸已确定时用）。 */
+function clampBoundsToArea(area, b) {
+  const maxX = Math.max(area.x, area.x + area.width - b.width);
+  const maxY = Math.max(area.y, area.y + area.height - b.height);
+  return {
+    x: Math.min(Math.max(b.x, area.x), maxX),
+    y: Math.min(Math.max(b.y, area.y), maxY),
+    width: b.width,
+    height: b.height,
+  };
+}
+
+/** 右下角落点：右边留 20px、底边留 10px，保证全身都在工作区内。 */
+function cornerBounds(area, w, h) {
+  return clampBoundsToArea(area, {
+    x: area.x + area.width - w - CORNER_MARGIN_X,
+    y: area.y + area.height - h - CORNER_MARGIN_Y,
+    width: w,
+    height: h,
+  });
+}
 // 全量形态选项；每个角色实例的启动器只显示自己那一套（FORM_KEYS 已按角色过滤）
 const LAUNCHER_FORMS = [
   { key: 'red', label: '白娅娅（默认）', desc: '初版形态（red ver），贴图 1024 档最省内存' },
@@ -586,10 +650,12 @@ function normalizeLauncherCfg(cfg) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
   return {
     form: FORM_KEYS.includes(c.form) ? c.form : DEFAULT_FORM,
-    size: LAUNCHER_SIZES[c.size] ? c.size : 'standard',
+    size: Object.hasOwn(LAUNCHER_SIZES, c.size) ? c.size : DEFAULT_LAUNCHER_SIZE,
     dpr: LAUNCHER_DPRS.some((d) => d.value === Number(c.dpr)) ? Number(c.dpr) : 2,
     phys: LAUNCHER_PHYS.some((p) => p.key === c.phys) ? c.phys : 'off',
     skip: !!c.skip,
+    // maybeShowHideHint 的记录也在这里保留；旧 normalize 会把它丢掉，导致每次重启都弹。
+    hideHintShown: !!c.hideHintShown,
   };
 }
 function petQueryFromCfg(cfg) {
@@ -599,6 +665,7 @@ function petQueryFromCfg(cfg) {
   if (cfg.form && FORM_KEYS.includes(cfg.form)) q.set('form', cfg.form);
   // pet 参数告诉渲染层'我是哪个角色实例'（决定它的兜底默认形态与表情白名单）
   q.set('pet', PET_ID);
+  q.set('view', 'bust');
   if (cfg.dpr && cfg.dpr !== 2) q.set('dpr', String(cfg.dpr));
   if (cfg.phys && cfg.phys !== 'off') q.set('phys', cfg.phys);
   return q.toString();
@@ -640,11 +707,26 @@ ipcMain.on('pet:launcher-launch', (_e, raw) => {
   launcherCfg = normalizeLauncherCfg({ ...launcherCfg, ...(raw || {}) });
   writeLauncherCfg(launcherCfg);
   const query = petQueryFromCfg(launcherCfg);
-  const size = LAUNCHER_SIZES[launcherCfg.size] || LAUNCHER_SIZES.standard;
+  const size = LAUNCHER_SIZES[launcherCfg.size] || LAUNCHER_SIZES[DEFAULT_LAUNCHER_SIZE];
   if (win) {
-    // 桌宠已在跑（从托盘打开的启动器）：直接套用——换形态整页重载，尺寸即时调整
+    // 桌宠已在跑（从托盘打开的启动器）：直接套用——换形态整页重载，尺寸即时调整。
+    // 2026-11-16：这里原来直接 win.setSize(size)，绕过了屏幕比例上限；改为和创建/缩放
+    // 同一条 fitToScreen，并按右下角（脚底）为锚点夹回工作区，避免"点一次启动就变大"。
     currentForm = launcherCfg.form;
-    win.setSize(size[0], size[1]);
+    try {
+      const b = win.getBounds();
+      const area = workAreaForBounds(b);
+      const extra = sitTallExtra > 0 ? Math.round((size[0] / 660) * 200) : 0;
+      const { w, h } = fitToScreen(size[0], size[1] + extra, area);
+      sitTallExtra = extra > 0 ? Math.max(0, Math.min(extra, h - Math.min(size[1], h))) : 0;
+      setPetBounds(clampBoundsToArea(area, {
+        x: b.x + b.width - w,
+        y: b.y + b.height - h,
+        width: w,
+        height: h,
+      }));
+      anchorY = win.getPosition()[1] - poseWindowDy;
+    } catch { /* 窗口正在关闭/被系统改动时忽略这一帧 */ }
     try { win.loadURL(`${SCHEME}://app/index.html${query ? '?' + query : ''}`); } catch { /* 窗口已关就算了 */ }
     refreshTrayMenu();
   } else {
@@ -703,31 +785,113 @@ ipcMain.on('pet:backend-save', (_e, raw) => {
 
 ipcMain.on('pet:open-settings', () => openSettingsWindow());
 
-// 托盘/右键菜单里的"大脑"一行：当前预设 + 连接状态；点了打开启动器去改
-function backendStatusLabel() {
-  if (currentBackend === 'unified') return '🧠 大脑：陪伴设备（达妮娅核心）';
-  if (currentBackend === 'standalone') return '🧠 大脑：独立模式（直连 AI）';
-  const name = BACKEND_LABELS[currentBackend] || currentBackend;
-  return `🧠 大脑：${name}${tunnelReady ? ' · 已连上' : ' · 未连上'}`;
+// ── 窗口尺寸保险丝（2026-11-16）──────────────────────────────────────
+// 鼠标拖到透明窗口边缘、Win+方向键、Aero Snap、换显示器/改缩放比例，都可能让
+// BrowserWindow 被系统改大。所有"用户/系统改尺寸"都过一遍这个守卫：超限就按
+// 右下角锚点等比压回工作区。程序内主动 setBounds（托盘缩放等）本来就在上限内，
+// 不会被这里反复修正。
+// Windows 分数 DPI 下，Electron 的 setPosition 会把边界的取整误差累加到尺寸。
+// 记录最近一次有意设置的尺寸，所有动画移动都复用它。
+let petSize = null;
+function setPetBounds(bounds) {
+  win.setBounds(bounds);
+  petSize = { width: bounds.width, height: bounds.height };
+}
+function movePetWindow(x, y) {
+  if (petSize && !sizeAnchor) win.setBounds({ x, y, ...petSize });
+}
+
+let petBoundsGuardTimer = null;
+let petBoundsGuardBusy = false;
+
+function schedulePetBoundsGuard() {
+  if (petBoundsGuardTimer) return;
+  petBoundsGuardTimer = setTimeout(() => {
+    petBoundsGuardTimer = null;
+    enforcePetBounds();
+  }, 120);
+}
+
+function enforcePetBounds() {
+  if (!win || petBoundsGuardBusy) return;
+  try {
+    if (win.isDestroyed()) return;
+    if (win.isMaximized()) { win.unmaximize(); return; }
+    if (win.isFullScreen()) { win.setFullScreen(false); return; }
+    const b = win.getBounds();
+    const area = workAreaForBounds(b);
+    const fitted = fitToScreen(b.width, b.height, area);
+    // 外框在 125% 等分数缩放下读回值可能比请求值大 1–2 DIP。
+    if (Math.abs(fitted.w - b.width) <= 2 && Math.abs(fitted.h - b.height) <= 2) return;
+    const restore = fitToScreen(petSize.width, petSize.height, area);
+    petBoundsGuardBusy = true;
+    try {
+      // 坐姿留白跟着窗口一起缩，别让下一次 scaleWindow 继续按旧值加高
+      if (sitTallExtra > 0) {
+        sitTallExtra = Math.max(0, Math.round(sitTallExtra * (restore.h / Math.max(1, petSize.height))));
+      }
+      setPetBounds(clampBoundsToArea(area, {
+        x: b.x + b.width - restore.w,
+        y: b.y + b.height - restore.h,
+        width: restore.w,
+        height: restore.h,
+      }));
+    } finally {
+      petBoundsGuardBusy = false;
+    }
+    anchorY = win.getPosition()[1] - poseWindowDy;
+  } catch { /* 窗口关闭中/系统正在改尺寸，忽略这一帧 */ }
+}
+
+// 关掉页面缩放（Ctrl+滚轮 / 触控板捏合）。Electron 默认会把 zoomFactor 按 origin
+// 记进会话，误触一次后每次启动都保持放大，看起来就像"窗口又占满屏幕"。
+function lockVisualZoom(wc) {
+  if (!wc) return;
+  try {
+    const pending = wc.setVisualZoomLevelLimits(1, 1);
+    if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+  } catch { /* 旧版/测试桩没有 */ }
+  try { wc.setZoomFactor(1); } catch { /* 同上 */ }
+  try {
+    wc.on('zoom-changed', (event) => {
+      try { event.preventDefault(); } catch { /* 忽略 */ }
+      try { wc.setZoomFactor(1); } catch { /* 忽略 */ }
+    });
+  } catch { /* 忽略 */ }
+  try {
+    wc.on('did-finish-load', () => { try { wc.setZoomFactor(1); } catch { /* 忽略 */ } });
+  } catch { /* 忽略 */ }
+  try {
+    wc.on('before-input-event', (event, input) => {
+      if (!input || !input.control) return;
+      const key = String(input.key || '').toLowerCase();
+      if (key === '+' || key === '=' || key === '-' || key === '0') event.preventDefault();
+    });
+  } catch { /* 忽略 */ }
 }
 
 function createWindow(opts = {}) {
   const { workArea } = screen.getPrimaryDisplay();
-  // 窗口尺寸：原来 420×780 太窄 —— 横向可视范围只有 7.5 个单位，而她张开手臂（含大袖子）
-  // 有 8.8 个单位宽，手和袖口会被切在框外；说话"摊手"这类手势还会再往外 2 个单位。
-  // 加宽到 660、高度 860，并留出余量，手和袖子就不会出框了。
-  // 2026-10-25 起尺寸可由启动器选择（LAUNCHER_SIZES），标准档保持 660×860。
-  const size = LAUNCHER_SIZES[opts.size] || LAUNCHER_SIZES.standard;
-  const width = size[0];
-  const height = size[1];
+  sitTallExtra = 0;               // 新窗口从站姿基准开始，别继承上一扇窗的坐姿留白
+  // 窗口尺寸：历史上 660×860 是标准档；2026-11-16 起默认 pocket（360×480），
+  // 并且所有档位都受 fitToScreen 的工作区比例上限约束。日常使用半身取景。
+  const sizeKey = LAUNCHER_SIZES[opts.size] ? opts.size : launcherCfg.size;
+  const size = LAUNCHER_SIZES[sizeKey] || LAUNCHER_SIZES[DEFAULT_LAUNCHER_SIZE];
+  const { w: width, h: height } = fitToScreen(size[0], size[1], workArea);
   // 多实例错位：多个角色同时跑时别完全叠在一起（娅娅原位，其余按角色序往左上错开）
   const petShift = Object.keys(PETS).indexOf(PET_ID) * 44;
+  const corner = cornerBounds(workArea, width, height);
+  corner.x -= petShift;
+  corner.y -= Math.round(petShift / 2);
+  const start = clampBoundsToArea(workArea, corner);
 
   win = new BrowserWindow({
     width,
     height,
-    x: workArea.x + workArea.width - width - 20 - petShift,
-    y: workArea.y + workArea.height - height + 10 - Math.round(petShift / 2),    // 脚底大致落在任务栏上方
+    minWidth: Math.min(200, width),
+    minHeight: Math.min(260, height),
+    x: start.x,
+    y: start.y,    // 右下角：右 20px、底 10px，全身都在工作区内
     transparent: true,
     backgroundColor: '#00000000',
     frame: false,
@@ -736,6 +900,7 @@ function createWindow(opts = {}) {
     hasShadow: false,
     skipTaskbar: true,
     fullscreenable: false,
+    maximizable: false,       // Win+↑ / 双击标题栏不允许把桌宠最大化
     alwaysOnTop,
     show: false,
     title: PET.name,
@@ -750,6 +915,8 @@ function createWindow(opts = {}) {
   win.setAlwaysOnTop(alwaysOnTop, 'screen-saver');
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.setIgnoreMouseEvents(true, { forward: true });
+  petSize = { width, height };
+  lockVisualZoom(win.webContents);
   interactive = false;
   anchorY = win.getPosition()[1];
 
@@ -758,8 +925,24 @@ function createWindow(opts = {}) {
     if (DEV) win.webContents.openDevTools({ mode: 'detach' });
   });
 
+  // 系统/用户改尺寸的兜底：先拦超过上限的拖拽，再在 resize 后异步夹一次
+  // （Aero Snap / 跨屏 DPI 变化不一定走 will-resize）。
+  win.on('will-resize', (event, newBounds) => {
+    if (!newBounds) return;
+    const fitted = fitToScreen(newBounds.width, newBounds.height, workAreaForBounds(newBounds));
+    if (fitted.w !== newBounds.width || fitted.h !== newBounds.height) {
+      event.preventDefault();
+    } else {
+      petSize = { width: newBounds.width, height: newBounds.height };
+    }
+  });
+  win.on('resize', schedulePetBoundsGuard);
+  win.on('move', schedulePetBoundsGuard);
+  win.on('maximize', () => { try { win.unmaximize(); } catch { /* 忽略 */ } schedulePetBoundsGuard(); });
+  win.on('enter-full-screen', () => { try { win.setFullScreen(false); } catch { /* 忽略 */ } schedulePetBoundsGuard(); });
+
   win.loadURL(`${SCHEME}://app/index.html${opts.query ? '?' + opts.query : ''}`);
-  win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) stateSyncHitRect = null; });
+  win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { stateSyncHitRect = null; hitRect = null; sizeAnchor = null; hoverControls = false; } });
   win.on('closed', () => { win = null; stateSyncHitRect = null; });
 }
 
@@ -767,16 +950,22 @@ function containsRect(rect, x, y) {
   return !!rect && x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
 }
 
+let sizeAnchor = null;
+let hoverControls = false;
 function applyHitTest() {
   if (!win || dragging) return;
   const cursor = screen.getCursorScreenPoint();
   const bounds = win.getBounds();
-  const inside = containsRect(hitRect, cursor.x - bounds.x, cursor.y - bounds.y)
+  const inside = !!sizeAnchor || containsRect(hitRect?.control, cursor.x - bounds.x, cursor.y - bounds.y)
+    || containsRect(hitRect, cursor.x - bounds.x, cursor.y - bounds.y)
     || containsRect(stateSyncHitRect, cursor.x - bounds.x, cursor.y - bounds.y);
   if (inside !== interactive) {
     interactive = inside;
     win.setIgnoreMouseEvents(!inside, { forward: true });
-    try { win.webContents.send('pet:command', inside ? 'cursor:over' : 'cursor:out'); } catch { /* 忽略 */ }
+  }
+  if (inside !== hoverControls) {
+    hoverControls = inside;
+    win.webContents.send('pet:command', inside ? 'cursor:over' : 'cursor:out');
   }
 }
 
@@ -795,8 +984,7 @@ function refreshTrayMenu() {
     { label: (win && win.isVisible() ? '藏起来' : '出来吧') + '（Ctrl+Alt+Y）', click: toggleVisible },
     { label: '置顶', type: 'checkbox', checked: alwaysOnTop, click: (item) => setAlwaysOnTop(item.checked) },
     { type: 'separator' },
-    { label: '大一点', click: () => scaleWindow(1.1) },
-    { label: '小一点', click: () => scaleWindow(1 / 1.1) },
+    { label: '恢复默认大小', click: resetSize },
     { label: '回到右下角', click: moveToCorner },
     {
       // 换装（2026-10-25）：整页重载换模型；渲染层会把选择记进 localStorage，
@@ -820,7 +1008,6 @@ function refreshTrayMenu() {
     },
     { label: '锁定位置（防误拖）', type: 'checkbox', checked: posLocked, click: () => { if (win) win.webContents.send('pet:command', 'lock:toggle'); } },
     { type: 'separator' },
-    { label: backendStatusLabel(), click: () => showLauncher() },
     { label: '🚀 启动选项…', click: () => showLauncher() },
     { label: '⚙️ 独立 AI 设置…', click: () => openSettingsWindow() },
     { type: 'separator' },
@@ -830,7 +1017,6 @@ function refreshTrayMenu() {
       checked: app.getLoginItemSettings().openAtLogin,
       click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked, path: process.execPath, args: [] }),
     },
-    { label: '开发者工具', click: () => win && win.webContents.toggleDevTools() },
     { type: 'separator' },
     { label: '退出', click: () => app.quit() },
   ]);
@@ -874,50 +1060,74 @@ function setAlwaysOnTop(value) {
 function scaleWindow(factor) {
   if (!win) return;
   const b = win.getBounds();
+  const area = workAreaForBounds(b);
   let w = Math.round(b.width * factor);
   let h = Math.round(b.height * factor);
   w = Math.max(200, Math.min(2400, w));
   // 坐姿的头顶留白（sitTallExtra）不跟着一起缩放：先按"减掉补偿的原高"缩放，
   // 再按新宽度重算留白 —— 否则坐着反复缩放会把留白越缩越小 / 越放越大（头顶被切或空一大块）。
+  // 2026-11-16 修正：留白基准固定为标准档宽 660。原来拿 baseWidth() 当分母，pocket 档
+  // 下 109px 会被算成 200px，坐着点几次"大一点"就越垫越高。
+  let bodyH = null;
   if (sitTallExtra > 0) {
     const baseH = Math.max(1, b.height - sitTallExtra);
-    sitTallExtra = Math.round((w / 660) * 200);
-    h = Math.round(baseH * factor) + sitTallExtra;
+    bodyH = Math.round(baseH * factor);
+    sitTallExtra = Math.max(0, Math.round((w / 660) * 200));
+    h = bodyH + sitTallExtra;
   }
   h = Math.max(260, Math.min(3200, h));
-  win.setBounds({ x: Math.round(b.x + (b.width - w) / 2), y: Math.round(b.y + (b.height - h)), width: w, height: h });
+  ({ w, h } = fitToScreen(w, h, area));   // 工作区比例上限：点多少次"大一点"都不会占满屏
+  if (bodyH !== null) {
+    // 上限可能把高度压回去：留白按最终高度收敛，避免下次缩放继续虚高
+    const wanted = Math.max(0, Math.round((w / 660) * 200));
+    sitTallExtra = Math.max(0, Math.min(wanted, h - Math.min(bodyH, h)));
+  }
+  setPetBounds(clampBoundsToArea(area, {
+    x: Math.round(b.x + (b.width - w) / 2),
+    y: Math.round(b.y + (b.height - h)),   // 底边（脚底）保持不动
+    width: w,
+    height: h,
+  }));
   anchorY = win.getPosition()[1] - poseWindowDy;
 }
 
-// 恢复默认大小（660×860）贴右下角（2026-10-11 用户点单：快速调大小）
+// 恢复当前档位的默认大小，贴右下角（2026-10-11 用户点单；2026-11-15 改为按所选档位，
+// 原来硬编码 660×860，选 pocket/mini 档时"恢复默认"会把她放大回标准档）
 function resetSize() {
   if (!win) return;
-  const { workArea } = screen.getPrimaryDisplay();
-  // 坐着的时候保留头顶留白（和 setSitTall 约定的一致：按宽度折算，660 宽时是 200）
-  const extra = sitTallExtra > 0 ? 200 : 0;
-  const h = 860 + extra;
-  win.setBounds({ x: workArea.x + workArea.width - 660 - 20, y: workArea.y + workArea.height - h + 10, width: 660, height: h });
-  sitTallExtra = extra;
+  const area = workAreaForBounds(win.getBounds());
+  const base = LAUNCHER_SIZES[launcherCfg.size] || LAUNCHER_SIZES[DEFAULT_LAUNCHER_SIZE];
+  // 坐着的时候保留头顶留白（和 setSitTall 约定一致：按标准档宽 660 折算）
+  const extra = sitTallExtra > 0 ? Math.round((base[0] / 660) * 200) : 0;
+  const { w: bw, h: bh } = fitToScreen(base[0], base[1] + extra, area);
+  setPetBounds(cornerBounds(area, bw, bh));
+  sitTallExtra = Math.max(0, Math.min(extra, bh - base[1]));
   anchorY = win.getPosition()[1] - poseWindowDy;
 }
 
 // 「看看屏幕」时：缩小到 70%（只缩不放）并挪去右下角，别挡你看（2026-10-11 用户点单）
 function peekCorner() {
   if (!win) return;
-  const { workArea } = screen.getPrimaryDisplay();
   const b = win.getBounds();
-  const targetW = Math.round(660 * 0.7);
+  const area = workAreaForBounds(b);
+  const targetW = Math.round(baseWidth() * 0.7);
   let w = b.width;
   let h = b.height;
+  let bodyH = null;
   if (w > targetW) {
     const k = targetW / w;
     w = targetW;
-    // 同样：缩放的是"原高"，头顶留白按新宽度重算
+    // 同样：缩放的是"原高"，头顶留白按标准档宽 660 重算
     const baseH = sitTallExtra > 0 ? Math.max(1, b.height - sitTallExtra) : b.height;
-    if (sitTallExtra > 0) sitTallExtra = Math.round((w / 660) * 200);
-    h = Math.round(baseH * k) + (sitTallExtra > 0 ? sitTallExtra : 0);
+    bodyH = Math.round(baseH * k);
+    if (sitTallExtra > 0) sitTallExtra = Math.max(0, Math.round((w / 660) * 200));
+    h = bodyH + (sitTallExtra > 0 ? sitTallExtra : 0);
   }
-  win.setBounds({ x: workArea.x + workArea.width - w - 20, y: workArea.y + workArea.height - h + 10, width: w, height: h });
+  ({ w, h } = fitToScreen(w, h, area));   // 工作区比例上限（含未缩小但原本就超限的旧窗口）
+  if (bodyH !== null) {
+    sitTallExtra = Math.max(0, Math.min(sitTallExtra, h - Math.min(bodyH, h)));
+  }
+  setPetBounds(cornerBounds(area, w, h));
   anchorY = win.getPosition()[1] - poseWindowDy;
 }
 
@@ -926,18 +1136,70 @@ let sitTallExtra = 0;
 function setSitTall(on) {
   if (!win) return;
   const b = win.getBounds();
+  const area = workAreaForBounds(b);
   if (on && !sitTallExtra) {
-    sitTallExtra = Math.round((b.width / 660) * 200);
-    win.setBounds({ x: b.x, y: b.y - sitTallExtra, width: b.width, height: b.height + sitTallExtra });
-    anchorY -= sitTallExtra;
+    const wanted = Math.round((baseWidth() / 660) * 200);
+    const { h: cappedH } = fitToScreen(b.width, b.height + wanted, area);
+    const add = Math.max(0, cappedH - b.height);   // 加高后也受工作区比例上限约束
+    if (!add) return;                              // 已经到上限：不再往上长
+    sitTallExtra = add;
+    const target = clampBoundsToArea(area, {
+      x: b.x,
+      y: b.y - add,
+      width: b.width,
+      height: b.height + add,
+    });
+    setPetBounds(target);
+    anchorY = target.y - poseWindowDy;
   } else if (!on && sitTallExtra) {
     const d = sitTallExtra;
     sitTallExtra = 0;
-    win.setBounds({ x: b.x, y: b.y + d, width: b.width, height: Math.max(260, b.height - d) });
-    anchorY += d;
+    const target = clampBoundsToArea(area, {
+      x: b.x,
+      y: b.y + d,
+      width: b.width,
+      height: Math.max(260, b.height - d),
+    });
+    setPetBounds(target);
+    anchorY = target.y - poseWindowDy;
   }
 }
 ipcMain.on('pet:sit-tall', (_e, on) => setSitTall(!!on));
+
+// 滑块使用绝对宽度。固定右、下边缘，让轨道在窗口变大或变小时留在鼠标下面。
+function currentSizeRange() {
+  const b = win.getBounds();
+  const area = workAreaForBounds(b);
+  const ratio = baseHeight() / baseWidth() + (sitTallExtra > 0 ? 200 / 660 : 0);
+  const max = Math.max(1, Math.floor(Math.min(area.width * MAX_WORKAREA_WIDTH_RATIO, area.height * MAX_WORKAREA_HEIGHT_RATIO / ratio)));
+  const min = Math.min(max, Math.max(200, Math.ceil(260 / ratio)));
+  return { min, max, value: Math.min(max, Math.max(min, b.width)), ratio };
+}
+ipcMain.handle('pet:size-range', (event) => event.sender === win?.webContents ? currentSizeRange() : null);
+ipcMain.on('pet:sizing', (event, active) => {
+  if (event.sender !== win?.webContents) return;
+  if (active === true) {
+    const b = win.getBounds();
+    sizeAnchor = { right: b.x + b.width, bottom: b.y + b.height, area: workAreaForBounds(b) };
+    interactive = true;
+    win.setIgnoreMouseEvents(false);
+  } else {
+    sizeAnchor = null;
+  }
+});
+ipcMain.on('pet:size-width', (event, value) => {
+  if (event.sender !== win?.webContents || !Number.isFinite(value)) return;
+  const { min, max, ratio } = currentSizeRange();
+  const width = Math.max(min, Math.min(max, Math.round(value)));
+  const height = Math.round(width * ratio);
+  const b = win.getBounds();
+  if (sitTallExtra > 0) sitTallExtra = height - Math.round(width * baseHeight() / baseWidth());
+  const anchor = sizeAnchor || { right: b.x + b.width, bottom: b.y + b.height, area: workAreaForBounds(b) };
+  setPetBounds(clampBoundsToArea(anchor.area, {
+    x: anchor.right - width, y: anchor.bottom - height, width, height,
+  }));
+  anchorY = win.getPosition()[1] - poseWindowDy;
+});
 
 ipcMain.on('pet:scale', (_e, factor) => {
   const f = Number(factor);
@@ -975,9 +1237,13 @@ ipcMain.on('pet:ui-state', (_e, st) => {
 
 function moveToCorner() {
   if (!win) return;
-  const { workArea } = screen.getPrimaryDisplay();
   const b = win.getBounds();
-  win.setPosition(workArea.x + workArea.width - b.width - 20, workArea.y + workArea.height - b.height + 120);
+  const area = workAreaForBounds(b);
+  // 2026-11-16：原实现把窗口再往下推 120px；改成真正的右下角落点（全身都在工作区内）。
+  // 旧窗口若因为旧版本/外部改尺寸超出上限，这里也顺手压回比例内。
+  const { w, h } = fitToScreen(b.width, b.height, area);
+  setPetBounds(cornerBounds(area, w, h));
+  anchorY = win.getPosition()[1] - poseWindowDy;
 }
 
 function createTray() {
@@ -1010,7 +1276,7 @@ function feedHer(kind) {
 
 ipcMain.on('pet:hit-rect', (_e, rect) => { hitRect = rect; });
 ipcMain.on('pet:set-interactive', (_e, value) => {
-  if (dragging) return;
+  if (dragging || sizeAnchor) return;
   if (interactive === value) return;
   interactive = value;
   if (win) win.setIgnoreMouseEvents(!value, { forward: true });
@@ -1019,7 +1285,6 @@ ipcMain.on('pet:context-menu', () => {
   if (!win) return;
   Menu.buildFromTemplate([
     { label: '跟她说句话…', click: () => { if (win) { win.focus(); win.webContents.send('pet:command', 'chat'); } } },
-    { label: '语音说一句…（按住🎤说话）', click: () => { if (win) { win.focus(); win.webContents.send('pet:command', 'chat:voice'); } } },
     {
       label: '语音模式',
       submenu: [
@@ -1028,10 +1293,10 @@ ipcMain.on('pet:context-menu', () => {
       ],
     },
     // 2026-10-11 用户点单：看屏幕接入（复用 pet-chat：桥接会现拍全分辨率桌面挂给她）
-    { label: '看看屏幕', click: () => { if (win) win.webContents.send('pet:command', 'screen:look'); } },
     {
-      label: '陪看',
+      label: '看屏幕',
       submenu: [
+        { label: '看看屏幕', click: () => { if (win) win.webContents.send('pet:command', 'screen:look'); } },
         { label: '陪我看会儿·安静版（30 分钟）', click: () => { if (win) win.webContents.send('pet:command', 'screen:watch:quiet'); } },
         { label: '陪我看会儿·话痨版（30 分钟）', click: () => { if (win) win.webContents.send('pet:command', 'screen:watch:chatty'); } },
         { label: '别看了（停陪看）', click: () => { if (win) win.webContents.send('pet:command', 'screen:stop'); } },
@@ -1050,14 +1315,6 @@ ipcMain.on('pet:context-menu', () => {
         { label: '随便来一口（随机）', click: () => feedHer('random') },
       ],
     },
-    {
-      label: '大小',
-      submenu: [
-        { label: '变大', click: () => scaleWindow(1.1) },
-        { label: '变小', click: () => scaleWindow(1 / 1.1) },
-        { label: '恢复默认大小', click: () => resetSize() },
-      ],
-    },
     { label: '锁定位置（防误拖）', type: 'checkbox', checked: posLocked, click: () => { if (win) win.webContents.send('pet:command', 'lock:toggle'); } },
     { type: 'separator' },
     {
@@ -1072,40 +1329,47 @@ ipcMain.on('pet:context-menu', () => {
       ],
     },
     {
-      label: '做个动作',
-      submenu: listMotions().length
-        ? listMotions().map((f) => ({
-          label: f.replace(/\.vmd$/i, ''),
-          click: () => win.webContents.send('pet:command', 'motion:' + f),
-        }))
-        : [{ label: '（把 .vmd 放进 motions 文件夹）', enabled: false }],
+      label: '动作',
+      submenu: (() => {
+        const items = [];
+        try {
+          const motions = JSON.parse(fs.readFileSync(path.join(ROOT, 'app', 'procedural-motions.json'), 'utf8'));
+          for (const motion of motions) items.push({ label: motion.label, click: () => win.webContents.send('pet:command', 'pmotion:' + motion.key) });
+        } catch { /* 仍可显示 VMD 动作 */ }
+        const files = listMotions();
+        if (files.length) items.push({ label: '更多动作', submenu: files.map(file => ({
+          label: file.replace(/\.vmd$/i, ''), click: () => win.webContents.send('pet:command', 'motion:' + file),
+        })) });
+        return items;
+      })(),
     },
     {
       label: '自由活动',
       type: 'checkbox',
-      checked: true,
+      checked: freeRoam,
       click: (item) => { if (win) win.webContents.send('pet:command', 'free:toggle'); freeRoam = item.checked; },
     },
     {
-      label: '衣服头发飘动',
+      label: '设置',
       submenu: [
-        { label: '裙摆 + 头发（推荐）', click: () => win.webContents.send('pet:command', 'phys:safe') },
-        { label: '只裙摆（头发就不飘了）', click: () => win.webContents.send('pet:command', 'phys:skirt') },
-        { label: '全部都飘（容易穿模）', click: () => win.webContents.send('pet:command', 'phys:full') },
-        { label: '关掉', click: () => win.webContents.send('pet:command', 'phys:off') },
-        { type: 'separator' },
-        { label: '飘动力度：轻（35%）', click: () => win.webContents.send('pet:command', 'phys:blend0.35') },
-        { label: '飘动力度：中（55%）', click: () => win.webContents.send('pet:command', 'phys:blend0.55') },
-        { label: '飘动力度：足（80%）', click: () => win.webContents.send('pet:command', 'phys:blend0.8') },
+        { label: '启动选项…', click: showLauncher },
+        { label: '独立 AI 设置…', click: openSettingsWindow },
+        {
+          label: '衣服头发飘动',
+          submenu: [
+            { label: '裙摆 + 头发（推荐）', click: () => win.webContents.send('pet:command', 'phys:safe') },
+            { label: '只裙摆（头发就不飘了）', click: () => win.webContents.send('pet:command', 'phys:skirt') },
+            { label: '全部都飘（容易穿模）', click: () => win.webContents.send('pet:command', 'phys:full') },
+            { label: '关掉', click: () => win.webContents.send('pet:command', 'phys:off') },
+            { type: 'separator' },
+            { label: '飘动力度：轻（35%）', click: () => win.webContents.send('pet:command', 'phys:blend0.35') },
+            { label: '飘动力度：中（55%）', click: () => win.webContents.send('pet:command', 'phys:blend0.55') },
+            { label: '飘动力度：足（80%）', click: () => win.webContents.send('pet:command', 'phys:blend0.8') },
+          ],
+        },
       ],
     },
     { type: 'separator' },
-    { label: '让她歇会儿', click: () => win.webContents.send('pet:command', 'rest') },
-    { label: '打个招呼', click: () => win.webContents.send('pet:command', 'wave') },
-    { type: 'separator' },
-    { label: backendStatusLabel(), click: () => showLauncher() },
-    { label: '🚀 启动选项…', click: () => showLauncher() },
-    { label: '⚙️ 独立 AI 设置…', click: () => openSettingsWindow() },
     { label: '藏起来（Ctrl+Alt+Y）', click: toggleVisible },
     { label: '退出', click: () => app.quit() },
   ]).popup({ window: win });
@@ -1218,7 +1482,7 @@ ipcMain.on('pet:window-offset', (_e, dy) => {
   const p = win.getPosition();
   const ny = Math.round(anchorY + offset);
   if (Number.isFinite(ny) && Math.abs(ny) <= 0x7fffffff && Number.isFinite(p[0])) {
-    try { win.setPosition(p[0], ny); } catch { /* 忽略这一帧 */ }
+    try { movePetWindow(p[0], ny); } catch { /* 忽略这一帧 */ }
   }
 });
 
@@ -1297,7 +1561,7 @@ ipcMain.on('pet:walk-to', (_e, payload) => {
       clearInterval(walkTimer); walkTimer = null;   // 帧内算坏：停下，不喂给 setPosition
       return;
     }
-    try { win.setPosition(nx, ny); } catch { clearInterval(walkTimer); walkTimer = null; }
+    try { movePetWindow(nx, ny); } catch { clearInterval(walkTimer); walkTimer = null; }
     if (t >= 1) {
       clearInterval(walkTimer);
       walkTimer = null;
@@ -1922,7 +2186,7 @@ setInterval(() => {
     const rx = Math.round(Math.min(Math.max(nx, minX), maxX));
     const ry = Math.round(Math.min(Math.max(ny, minY), maxY));
     if (Number.isFinite(rx) && Number.isFinite(ry) && Math.abs(rx) <= 0x7fffffff && Math.abs(ry) <= 0x7fffffff) {
-      try { win.setPosition(rx, ry); } catch { /* 忽略这一帧 */ }
+      try { movePetWindow(rx, ry); } catch { /* 忽略这一帧 */ }
     }
   } else {
     applyHitTest();
@@ -2053,6 +2317,7 @@ if (!app.requestSingleInstanceLock({ pet: PET_ID })) {
     try { whisperIdle.dispose(); } catch { /* 忽略 */ }
     try { stateSyncClient?.dispose(); stateSyncIpc?.dispose(); } catch { /* 忽略 */ }
     try { companionV3?.dispose?.(); } catch { /* 忽略 */ }
+    try { if (petBoundsGuardTimer) clearTimeout(petBoundsGuardTimer); } catch { /* 忽略 */ }
     if (stateSyncResume) powerMonitor.removeListener('resume', stateSyncResume);
     // 2026-10-25：退出时杀掉自己拉的 SSH 隧道。原先只清 whisper，
     // `ssh -N -L` 隧道没有会话使命也不会自己退，会留孤儿进程占着端口转发。
@@ -2082,6 +2347,23 @@ if (!app.requestSingleInstanceLock({ pet: PET_ID })) {
       stateSyncIpc = null;
     }
     createTray();
+    // 显示器分辨率/缩放/插拔变化后，旧窗口可能超出新的工作区：重新夹一次
+    // （2026-11-16：避免换显示器或改 125%/150% 缩放后桌宠突然"占满屏幕"）。
+    try {
+      const onDisplayChange = () => {
+        if (!win) return;
+        try {
+          const b = win.getBounds();
+          const area = workAreaForBounds(b);
+          const clamped = clampBoundsToArea(area, b);
+          if (clamped.x !== b.x || clamped.y !== b.y) setPetBounds(clamped);
+        } catch { /* 忽略 */ }
+        schedulePetBoundsGuard();
+      };
+      screen.on('display-metrics-changed', onDisplayChange);
+      screen.on('display-removed', onDisplayChange);
+      screen.on('display-added', onDisplayChange);
+    } catch { /* 显示器事件不可用也不影响启动 */ }
     // 全局热键（2026-10-25）：Win11 会把托盘图标收进溢出区，藏起来后没她"入口"。
     // Ctrl+Alt+Y 永远可用；再启动一次（second-instance）也会把她叫出来。
     try { globalShortcut.register('Ctrl+Alt+Y', () => toggleVisible()); } catch { /* 被占用就算了 */ }

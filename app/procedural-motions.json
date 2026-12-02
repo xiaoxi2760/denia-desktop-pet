@@ -1,0 +1,10 @@
+[
+  { "key": "greeting", "label": "打招呼" },
+  { "key": "listen", "label": "侧耳听" },
+  { "key": "softLaugh", "label": "掩唇轻笑" },
+  { "key": "bow", "label": "鞠躬" },
+  { "key": "clap", "label": "拍拍手" },
+  { "key": "shy", "label": "害羞" },
+  { "key": "think", "label": "思考" },
+  { "key": "headshake", "label": "摇头" }
+]

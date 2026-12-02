@@ -3,9 +3,12 @@
 import * as THREE from 'three';
 import { MMDLoader } from './lib/examples/jsm/loaders/MMDLoader.js';
 import { MMDPhysics } from './lib/examples/jsm/animation/MMDPhysics.js';
+import { OutlineEffect } from './lib/examples/jsm/effects/OutlineEffect.js';
 import { createSparseMorphController } from './lib/SparseMorphController.js';
 
 const params = new URLSearchParams(location.search);
+const upperBodyView = params.get('view') !== 'full';
+const standingFrameHeight = upperBodyView ? 0.57 : 1.02;
 if (params.get('hud') === '1') document.body.classList.add('dev');
 
 const FORMS = {
@@ -87,17 +90,42 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true,
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, DPR_CAP));
 renderer.setClearAlpha(0);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+// 画质（2026-11-15 调研落地，见 research/模型精细度-2026-11-15.md）：toneMapping。
+// 原来是默认 NoToneMapping 直出（容易"灰/生"）；Neutral 是最克制的过曝压制。
+// 对 MMDToonMaterial（ShaderMaterial）生效。?tm= neutral|agx|aces|none 切换；曝光 ?tme=。
+const TM_MAP = {
+  neutral: THREE.NeutralToneMapping, agx: THREE.AgXToneMapping,
+  aces: THREE.ACESFilmicToneMapping, none: THREE.NoToneMapping,
+};
+renderer.toneMapping = TM_MAP[params.get('tm')] ?? THREE.NeutralToneMapping;
+renderer.toneMappingExposure = Number(params.get('tme')) || 1.0;
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 4000);
 window.__threeCamera = camera;      // 调试/自检用（把骨骼投影到屏幕坐标）
-scene.add(new THREE.AmbientLight(0xffffff, 1.2));
-const keyLight = new THREE.DirectionalLight(0xffffff, 1.2);
-keyLight.position.set(0.5, 1.2, 1.6);
+// 灯光配方（2026-11-15）：原 1.2/1.2/0.45 偏"白开水"，官方 MMD 示例是 ambient 3 + dir 3。
+// 改成 ambient 主导 + 中低强度主光（抬高角度减脸影）+ 冷 rim 保留。?amb/?key/?rimlight 可覆盖。
+// 白娅娅的浅色绒袖和粉发需要较低的填充光，保留主光与阴影的层次。
+const furSleeveForm = formKey === 'red';
+scene.add(new THREE.AmbientLight(0xffffff, params.has('amb') ? Number(params.get('amb')) : (furSleeveForm ? 1.2 : 1.9)));
+const keyLight = new THREE.DirectionalLight(0xffffff, params.has('key') ? Number(params.get('key')) : (furSleeveForm ? 1.0 : 0.85));
+keyLight.position.set(0.35, 1.6, 1.4);
 scene.add(keyLight);
-const rimLight = new THREE.DirectionalLight(0xcfe0ff, 0.45);
+const rimLight = new THREE.DirectionalLight(0xcfe0ff, params.has('rimlight') ? Number(params.get('rimlight')) : (furSleeveForm ? 0.35 : 0.5));
 rimLight.position.set(-0.8, 0.6, -1.2);
 scene.add(rimLight);
+
+// 描边（2026-11-15）：模型每个材质都带 edgeSize/edgeFlag（MMDLoader 写进
+// userData.outlineParameters，厚度 = edgeSize/300），此前 app 里没有 OutlineEffect，
+// 等于 MMD 观感最关键的一整层描边从来没画过。?outline=0 关；?outscale= 整体调粗细（默认 1）。
+const OUTLINE_ON = params.get('outline') !== '0';
+const OUT_SCALE = Number(params.get('outscale')) || 1;
+const outlineEffect = new OutlineEffect(renderer, {
+  defaultThickness: 0.003,
+  defaultColor: [0, 0, 0],
+  defaultAlpha: 1.0,
+  defaultKeepAlive: true,
+});
 
 let mesh = null;
 let physics = null;          // 头发/裙摆/袖口的物理
@@ -252,7 +280,9 @@ const POSTURES = {
     // 正面"半身以上"取景（用户点单）：她**贴着屏幕底部坐**——坐垫落到画面底边、
     // 下面只留一点裙边/坐垫，画面上缘到头发上方一点（"大概这么高、贴近屏幕下方"）
     // 2026-10-11 用户点单：透明框加高（+200px）后重校取景——头顶留空、不再顶到窗口上沿
-    cam: { dy: -0.16, dist: 0.58, yaw: 0, pitch: 0 },
+    // 2026-11-15：dist 0.58→0.75。原来坐姿怼得特别近（是待机的 1.7 倍大），各状态大小
+    // 一致化（用户反馈"不同动作一会儿大一会儿小"）。留白按窗口比例自动适配（baseWidth）。
+    cam: { dy: -0.16, dist: 0.75, yaw: 0, pitch: 0 },
     windowDy: 0,
   },
   // 2026-10-10 用户点单改版（三）：**"趴着"改成「困」**——她站着快睡着：人发软、
@@ -354,6 +384,8 @@ let idleSeconds = 0;           // 鼠标/键盘"没动静"的秒数（主进程 
 // 想恢复：网址参数加 ?gestures=1 / ?chair=1
 const GESTURES_ON = params.get('gestures') === '1';
 const CHAIR_ON = params.get('chair') === '1';
+// 眼骨微转开关/幅度（2026-11-15，见 applyIdle 里 両目 的注释）
+const EYEBONE = params.has('eyebone') ? Number(params.get('eyebone')) : 1;
 const feed = { active: false, flying: false, t: 0, dur: 1.55 };
 const FOODS = {
   cake: { emoji: '🍰', name: '一块小蛋糕' },
@@ -557,13 +589,15 @@ function applyPosture(dt) {
   poseRemainder = remain;
   poseRootOffset.y += ((cfg.root?.y || 0) - poseRootOffset.y) * k;
   poseRootOffset.rotX += ((cfg.root?.rotX || 0) - poseRootOffset.rotX) * k;
-  // 播 VMD 动作时自动拉远到全身，否则跳舞/坐下这类大动作会出画
+  // VMD 大动作沿用原来的全身活动范围；坐下时跟随身体下降，半身镜头无需再次推近。
+  const motionDist = Number(params.get('motiondist')) || (upperBodyView ? 1.18 / standingFrameHeight : 1.55);
   const camWant = motionPlaying
-    ? { dy: -0.26, dist: 1.95, yaw: 0, pitch: 0 }
+    ? { dy: -0.24, dist: motionDist, yaw: 0, pitch: 0 }
     : (cfg.cam || {});
+  const poseDistance = upperBodyView && !motionPlaying && postureTarget === 'sit' ? 1 : (camWant.dist ?? 1);
   const k2 = motionPlaying ? Math.min(1, dt * 2.2) : k;
   camPose.dy += ((camWant.dy || 0) - camPose.dy) * k2;
-  camPose.dist += ((camWant.dist ?? 1) - camPose.dist) * k2;
+  camPose.dist += (poseDistance - camPose.dist) * k2;
   camPose.yaw += ((camWant.yaw || 0) - camPose.yaw) * k2;
   camPose.pitch += ((camWant.pitch || 0) - camPose.pitch) * k2;
   posture = postureTarget;
@@ -588,11 +622,40 @@ function applyCameraPose(dt) {
 
 const clock = new THREE.Clock();
 const state = {
-  blink: 0, blinkNext: 0, blinkStart: -1,
+  blink: 0, blinkNext: 0, blinkStart: -1, blinkChain: 0,
   lookX: 0, lookY: 0, lookTargetX: 0, lookTargetY: 0, lookNext: 0,
   surprise: 0, jump: 0, smile: 0.25, wave: 0, bubbleUntil: 0,
   speakingUntil: 0, speakNext: 0, speakVowel: '', speakValue: 0, composerOpen: false,
 };
+
+// ── 眼神（2026-11-15）：全局鼠标跟随 ─────────────────────────────────
+// 原来视线只有"随机游移 + 坐姿看镜头"，从不看你的光标。现在：5Hz 轮询 pet:env
+// （screen.getCursorScreenPoint()；fg 进程信息已缓存 15s，这条 IPC 本身很便宜），
+// 数据新鲜（<1.5s）时把光标换算成"以她头部为原点的方向"驱动视线，各姿势按权重混合。
+const gaze = { sx: 0, sy: 0, ts: 0, pollTimer: null };
+// "直视镜头"的校准偏置（原来硬编码在坐姿分支里；打字/被悬停时也用它）。
+const CAM_LOOK = { x: -0.09, y: 0.10 };
+const clampSym = (v, m) => Math.max(-m, Math.min(m, v));
+function startGazePoll() {
+  if (!window.pet?.env || gaze.pollTimer) return;
+  gaze.pollTimer = setInterval(() => {
+    window.pet.env().then((env) => {
+      if (env?.mouse) { gaze.sx = env.mouse.x; gaze.sy = env.mouse.y; gaze.ts = performance.now(); }
+    }).catch(() => { /* 拿不到就沿用上一次的 */ });
+  }, 200);
+}
+/** 全局鼠标 → 窗口坐标，再相对她头部换算成 lookX/lookY（沿用原 morph 约定的方向符号）。
+ *  无新鲜数据返回 null。除数是"光标偏多远视线打满"的像素半径：水平 420px、垂直 300px。 */
+function cursorGaze() {
+  if (!gaze.ts || performance.now() - gaze.ts > 1500) return null;
+  const hp = headScreenPos();
+  const cx = gaze.sx - (window.screenX || 0);
+  const cy = gaze.sy - (window.screenY || 0);
+  return {
+    x: clampSym((hp.x - cx) / 420, 0.8),    // 光标在她左(屏左) → lookX>0 → 'right' morph（往她右=屏左）
+    y: clampSym((cy - hp.y) / 300, 0.55),   // 光标在头下 → lookY>0 → 'down' morph
+  };
+}
 
 // ── 取景 ───────────────────────────────────────────────────────────
 function frameCamera() {
@@ -601,10 +664,9 @@ function frameCamera() {
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
   bodyHeight = size.y;
-  const view = params.get('view') || 'bust';
-  const want = view === 'full' ? size.y * 1.02 : size.y * 0.76;
+  const want = size.y * standingFrameHeight;
   const dist = want / (2 * Math.tan((camera.fov * Math.PI / 180) / 2));
-  const targetY = view === 'full' ? center.y : center.y + size.y * 0.26;
+  const targetY = upperBodyView ? center.y + size.y * 0.26 : center.y;
   camera.position.set(center.x, targetY + size.y * 0.015, center.z + dist);
   camera.lookAt(center.x, targetY, center.z);
   camera.updateProjectionMatrix();
@@ -670,6 +732,13 @@ function applyIdle(dt, t) {
     上半身2: { x: 0, y: 0, z: sway * 0.012 },
     首: { x: state.lookY * 0.08, y: swaySlow * 0.07 + state.lookX * 0.12, z: 0 },
     頭: { x: 0, y: swaySlow * 0.05, z: 0 },
+    // 眼骨微转（2026-11-15）：视线原来只走 morph（贴图层面），加上両目的小幅真实转动，
+    // 眼神更"活"。符号是按"lookX>0=往她右(屏左)"推的：屏左 = 绕 Y 负角；lookY>0=往下=绕 X 正角。
+    // 幅度 0.22rad（≈12.6° 打满）；?eyebone=0 可关（万一哪个模型的目骨轴向不对）。
+    両目: {
+      x: state.lookY * 0.22 * EYEBONE,
+      y: -state.lookX * 0.22 * EYEBONE,
+    },
     左腕: { x: 0, y: 0, z: waveLift },      // z 只用于"挥手"（VMD 动作里的招手），其余时候保持 0
     右腕: { x: 0, y: 0, z: -sway * 0.012 },
     左ひじ: { x: 0, y: 0, z: -waveLift * 0.8 },
@@ -678,6 +747,30 @@ function applyIdle(dt, t) {
   const gest = tickGesture(dt);
   if (gest) {
     for (const [name, v] of Object.entries(gest)) {
+      const cur = idle[name] || ZERO;
+      idle[name] = {
+        x: cur.x + (v.x || 0),
+        y: cur.y + (v.y || 0),
+        z: cur.z + (v.z || 0),
+      };
+    }
+  }
+  // 待机自发小动作（2026-11-15）：叠加方式同手势层
+  const act = tickIdleAction(dt, t);
+  if (act) {
+    for (const [name, v] of Object.entries(act)) {
+      const cur = idle[name] || ZERO;
+      idle[name] = {
+        x: cur.x + (v.x || 0),
+        y: cur.y + (v.y || 0),
+        z: cur.z + (v.z || 0),
+      };
+    }
+  }
+  // 程序化动作（2026-11-15）：打招呼/鞠躬/拍手/害羞/思考/摇头，叠加方式同上
+  const pmo = tickProcedural(dt);
+  if (pmo) {
+    for (const [name, v] of Object.entries(pmo)) {
       const cur = idle[name] || ZERO;
       idle[name] = {
         x: cur.x + (v.x || 0),
@@ -742,7 +835,7 @@ function applyIdle(dt, t) {
   }
   let walkBob = 0;
   // 待机"招牌姿势"的权重：站着不动时是 1，走路/做动作时让开（平滑过渡）
-  const stanceTarget = (posture === 'stand' && behavior.mode !== 'walking' && !motionPlaying) ? 1 : 0;
+  const stanceTarget = (posture === 'stand' && behavior.mode !== 'walking' && !motionPlaying && !(upperBodyView && pmot.name)) ? 1 : 0;
   stanceWeight += (stanceTarget - stanceWeight) * Math.min(1, dt * 2.5);
   if (window.__stanceW !== undefined) stanceWeight = Number(window.__stanceW);   // 调姿势用：0 = 关掉招牌姿势
   // 惊醒后的 ~1 秒里先按住招牌站姿：不然手会立刻抬起来卷头发，把"一激灵"冲淡
@@ -879,7 +972,17 @@ function applyIdle(dt, t) {
   if (state.blinkStart >= 0) {
     const p = (t - state.blinkStart) / 0.14;
     state.blink = p < 0.5 ? p * 2 : Math.max(0, 2 - p * 2);
-    if (p >= 1) { state.blink = 0; state.blinkStart = -1; }
+    if (p >= 1) {
+      state.blink = 0;
+      state.blinkStart = -1;
+      // 2026-11-15：偶尔连眨两下（22%），更像真人
+      if (state.blinkChain < 1 && Math.random() < 0.22) {
+        state.blinkChain = 1;
+        state.blinkNext = t + 0.28;
+      } else {
+        state.blinkChain = 0;
+      }
+    }
   }
   setMorph(M('まばたき'), state.blink);
 
@@ -894,9 +997,12 @@ function applyIdle(dt, t) {
     else setMorph(k, POSTURE_MORPH[k]);
   }
 
-  // 视线：几秒换一个目标，平滑过渡
+  // 视线（2026-11-15 重写）：优先级
+  //   侧身倚靠按住 > 困（下沉） > 坐姿（镜头偏置 + 一半跟随鼠标） > 打字/悬停（看镜头）
+  //   > 跟随全局鼠标 > 随机游移。
   // ⚠️ 侧身倚靠时按住视线（要纯侧脸，一东张西望就会"转头看镜头"——用户要求）。
   const quietNow = postureTarget === 'lie' || postureTarget === 'lieL';
+  const g = cursorGaze();                      // null = 没有新鲜的鼠标数据
   if (quietNow) {
     state.lookTargetX = 0;
     state.lookTargetY = 0;
@@ -907,15 +1013,25 @@ function applyIdle(dt, t) {
     state.lookTargetY = 0.32 + Math.sin(t * 0.47) * 0.06;
     state.lookNext = t + 1.2;
   } else if (postureTarget === 'sit') {
-    // 正视（用户点单）：直直看着镜头、不飘。
-    // 偏置是拿实测校的：这个模型"零位视线"本身略微偏她自己的右（我们的左），
-    // 而且镜头在她胸口高度、稍微往上看到她 —— 所以往她的左、往下各带一点点。
-    state.lookTargetX = -0.09;
-    state.lookTargetY = 0.10;
+    // 直视镜头的校准偏置保留（"零位视线"偏她自己的右，镜头在她胸口高度——见下），
+    // 鼠标在动时用一半幅度跟着：坐着陪你，眼神仍跟着你手边的内容。
+    state.lookTargetX = CAM_LOOK.x + (g ? g.x * 0.5 : 0);
+    state.lookTargetY = CAM_LOOK.y + (g ? g.y * 0.5 : 0);
     state.lookNext = t + 1;
+  } else if (state.composerOpen || lastInteractive) {
+    // 打字 / 光标悬停在她身上：看着你（镜头方向）
+    state.lookTargetX = CAM_LOOK.x;
+    state.lookTargetY = CAM_LOOK.y;
+    state.lookNext = t + 1;
+  } else if (g) {
+    // 跟随全局鼠标（主线路）
+    state.lookTargetX = g.x;
+    state.lookTargetY = g.y;
+    if (t > state.lookNext) state.lookNext = t + 0.5;   // 数据断了半秒后自然滑回游移
   } else if (t > state.lookNext) {
-    state.lookTargetX = (Math.random() * 2 - 1) * 0.65;
-    state.lookTargetY = (Math.random() * 2 - 1) * 0.45;
+    // 游移：几秒换一个目标，带一点微眼跳（换目标时带一点随机小抖动，更像真人扫视）
+    state.lookTargetX = (Math.random() * 2 - 1) * 0.65 + (Math.random() - 0.5) * 0.12;
+    state.lookTargetY = (Math.random() * 2 - 1) * 0.45 + (Math.random() - 0.5) * 0.08;
     state.lookNext = t + 1.8 + Math.random() * 3.4;
   }
   state.lookX += (state.lookTargetX - state.lookX) * Math.min(1, dt * 2.2);
@@ -950,7 +1066,10 @@ function applyIdle(dt, t) {
   }
 
   // 情绪表情（先给温和的笑，接上大脑后由情绪驱动）
-  const mood = state.surprise > 0 ? 0 : state.smile;
+  const laughPhase = pmot.name === 'softLaugh' ? pmot.t / PMOTIONS.softLaugh.dur : 0;
+  const handSmile = 0.68 * smoothstep(Math.min(1, laughPhase / 0.32))
+    * smoothstep(Math.min(1, (1 - laughPhase) / 0.32));
+  const mood = state.surprise > 0 ? 0 : Math.max(state.smile, handSmile);
   setMorph(M('にこり'), mood);
   setMorph(M('笑い'), mood * 0.75);
   setMorph(M('照れ'), mood * 0.35);
@@ -1040,6 +1159,10 @@ function onPoke() {
   state.surprise = 0.9;
   state.jump = bodyHeight * 0.045;
   if (Math.random() < 0.55) say(REACTIONS[Math.floor(Math.random() * REACTIONS.length)], 4);
+  // 2026-11-15：被戳偶尔挥手回应（别在走路/做动作时加戏；困着时由惊醒逻辑接管）
+  if (!motionPlaying && behavior.mode !== 'walking' && !drowsy.on && Math.random() < 0.3) {
+    playProcedural('greeting');
+  }
 }
 
 // ── 接入她的大脑 ───────────────────────────────────────────────────
@@ -1332,6 +1455,228 @@ function tickGesture(dt) {
   const energy = 0.95 + audioLevel * 1.1;      // 说话大声 -> 手势明显（原来 0.65 起，几乎看不出来）
   if (voicePlaying) audioLevel = sampleMouth();
   return GESTURES[gesture.idx](p, env, energy * gesture.weight);
+}
+
+// ── 待机时的自发小动作（2026-11-15）：站着干等太久就自己动一动 ──────
+// 与说话手势（GESTURES，?gestures=1 才开）互不相干。只在「站着 + 完全闲着」时触发，
+// 每 100~230 秒来一次；幅度刻意保守——这模型袖子重、刚体按站姿调的，
+// 大动作会把布料炸飞（见物理节的实测注释），所以只动上身/头/小幅张臂。
+// ?idleact=0 整个关掉。
+const IDLE_ACT_ON = params.get('idleact') !== '0';
+const IDLE_ACTIONS = {
+  // 扭一扭（胯+上身小幅摆，三个往复）
+  wiggle: (p, env) => {
+    const w = Math.sin(p * Math.PI * 3) * env;
+    return { 下半身: { z: 0.045 * w }, 上半身: { z: 0.085 * w }, 首: { z: 0.05 * w } };
+  },
+  // 轻轻点头打拍子
+  bob: (p, env) => {
+    const w = Math.sin(p * Math.PI * 4) * env;
+    return { 首: { x: 0.09 * w }, 頭: { x: 0.13 * w }, 上半身: { x: 0.03 * w } };
+  },
+  // 一小下"伸懒腰"：手臂只开到不碰裙子的幅度（对照 STANCES 里 z±0.4 都安全）
+  open: (p, env) => {
+    const rise = Math.sin(Math.min(1, p * 1.7) * Math.PI * 0.5);
+    const fall = p < 0.62 ? 1 : Math.max(0, 1 - (p - 0.62) / 0.38);
+    const w = rise * fall * env;
+    return { 左腕: { z: 0.26 * w }, 右腕: { z: -0.26 * w }, 上半身: { x: -0.055 * w }, 首: { x: -0.05 * w } };
+  },
+};
+const IDLE_ACTION_DUR = { wiggle: 2.6, bob: 2.2, open: 2.8 };
+const idleAct = { kind: null, t: 0, nextAt: 55 + Math.random() * 55 };   // 首次 55~110s 后
+function tickIdleAction(dt, t) {
+  if (!IDLE_ACT_ON) return null;
+  const busy = behavior.mode === 'walking' || motionPlaying || drowsy.on
+    || postureTarget !== 'stand' || state.composerOpen || voicePlaying
+    || performance.now() / 1000 < state.speakingUntil || feed.active
+    || gesture.weight > 0.05 || pmot.name;
+  if (idleAct.kind) {
+    if (busy) { idleAct.kind = null; return null; }      // 被别的事打断就安静让开
+    idleAct.t += dt;
+    const dur = IDLE_ACTION_DUR[idleAct.kind];
+    if (idleAct.t >= dur) {
+      idleAct.kind = null;
+      idleAct.nextAt = t + 100 + Math.random() * 130;
+      return null;
+    }
+    const p = idleAct.t / dur;
+    const env = smoothstep(Math.min(1, p * 3)) * smoothstep(Math.min(1, (1 - p) * 2.5));
+    return IDLE_ACTIONS[idleAct.kind](p, env);
+  }
+  if (busy) {
+    if (idleAct.nextAt < t + 20) idleAct.nextAt = t + 20;   // 忙完至少等 20s 再加戏
+    return null;
+  }
+  if (t >= idleAct.nextAt) {
+    const pool = upperBodyView
+      ? ['bob', 'pm-listen', 'pm-softLaugh', 'pm-greeting', 'pm-think', 'pm-shy']
+      : ['wiggle', 'bob', 'open', 'pm-greeting', 'pm-bow', 'pm-clap', 'pm-shy', 'pm-think', 'pm-headshake', 'wave-motion'];
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    idleAct.nextAt = t + 100 + Math.random() * 130;
+    if (pick === 'wave-motion') { playMotion('wave.vmd'); return null; }   // 挥挥手（现成 VMD）
+    if (pick.startsWith('pm-')) { playProcedural(pick.slice(3)); return null; }
+    idleAct.kind = pick;
+    idleAct.t = 0;
+  }
+  return null;
+}
+
+// ── 程序化动作库（2026-11-15，用户点单：仿 KK 日常动作重写，不走 VMD 文件）────────
+// ① 骨骼约定（与现有姿势/手势一致，单位弧度）：上半身/首/頭 x 正=前倾点头；
+//    腕 z 左+/右− 抬臂；ひじ z 左−/右+ 弯肘；x 全员正=向前。
+// ② 每个动作 = { dur, label, tracks }，tracks[骨骼名] = [[t, x, y, z], ...]（t 归一化），
+//    播放时按 t 平滑插值，叠加在待机层上（与手势层同一条合并路径）。
+// ③ 幅度全部对照过现有安全包线（STANCES/GESTURES 已验证不会把裙子/刚体弄炸）。
+// ④ 触发：托盘「程序动作」子菜单（procedural-motions.json）→ pmotion:<name>；
+//    待机小动作调度也会低频随机挑一个；被戳 30% 打招呼；连线成功打招呼。
+const PMOTIONS = {
+  // 2026-11-15 v2：全部按 motion-analysis-20261115 的实测数据重写。
+  // ① 真实 MMD 动作的关键帧是"线性 + 密集（3-4 帧一格）"，缓出布局负责自然感——
+  //    所以插值改回线性（evalPmTrack），键位密集。
+  // ② wave.vmd 实测：肩单次抬臂 0→−65.9°（41f 缓出）后 hold；**肘是挥动引擎**，
+  //    以 1.0Hz 在 11.5°↔51.6° 摆动；首 y +5.7° 看手、上半身反向倾 2.9°，零滞后同步。
+  // ③ idle-sway 实测振幅比：首2.86°:頭1.72°(0.6×):腕±1.72°镜像:上半身1.26°:上半身2 0.8°。
+  // ④ 弧度换算：11.5°=0.20，51.6°=0.90，65.9°=1.15，5.7°=0.10，2.9°=0.05，2.86°=0.05。
+  // 半身挥手：上臂靠近躯干，前臂先抬到肩旁，手腕再左右摆两下。
+  greeting: upperBodyView ? {
+    label: '打招呼', dur: 2.9,
+    tracks: {
+      右腕: [[0,0,0,0], [.13,-.26,.18,-.06], [.29,-.64,.34,-.18], [.72,-.64,.34,-.18], [.88,-.29,.16,-.08], [1,0,0,0]],
+      右ひじ: [[0,0,0,0], [.14,-.58,-.12,.35], [.29,-1.85,-.36,1.4], [.72,-1.85,-.36,1.4], [.88,-.73,-.12,.54], [1,0,0,0]],
+      右手首: [[0,0,0,0], [.30,-.2,.18,-.25], [.40,-.24,-.12,.36], [.51,-.2,.18,-.31], [.62,-.24,-.12,.32], [.72,-.2,.12,-.13], [1,0,0,0]],
+      首: [[0,0,0,0], [.25,-.03,.08,.09], [.68,.02,.06,.08], [1,0,0,0]],
+    },
+  } : {
+    label: '打招呼', dur: 3.0,
+    // 抬臂（缓出密集键，角度在 z 槽）→ hold 期间肘 1Hz 摆动（真实 wave 引擎）→ 收臂缓出
+    tracks: {
+      右腕: [[0, 0, 0, 0], [0.02, 0, 0, -0.174], [0.05, 0, 0, -0.436], [0.09, 0, 0, -0.698], [0.14, 0, 0, -0.908], [0.20, 0, 0, -1.047], [0.28, 0, 0, -1.151], [0.78, 0, 0, -1.151], [0.82, 0, 0, -0.960], [0.86, 0, 0, -0.698], [0.92, 0, 0, -0.349], [1, 0, 0, 0]],
+      右ひじ: [[0, 0, 0, 0], [0.14, 0, 0, 0.20], [0.28, 0, 0, 0.20], [0.37, 0, 0, 0.90], [0.46, 0, 0, 0.20], [0.55, 0, 0, 0.90], [0.64, 0, 0, 0.20], [0.73, 0, 0, 0.90], [0.78, 0, 0, 0.45], [0.84, 0, 0, 0.20], [1, 0, 0, 0]],
+      首: [[0, 0, 0, 0], [0.02, 0.06, 0.10, 0], [0.14, 0.10, 0.10, 0], [0.80, 0.10, 0.10, 0], [0.90, 0.03, 0.03, 0], [1, 0, 0, 0]],
+      上半身: [[0, 0, 0, 0], [0.14, 0, 0, -0.051], [0.80, 0, 0, -0.051], [0.90, 0, 0, -0.02], [1, 0, 0, 0]],
+    },
+  },
+  bow: {
+    label: '鞠躬', dur: 2.4,
+    // 缓出进 → hold → 缓出收；首/頭/双臂与上半身零滞后同步（wave.vmd 的同步原则）
+    tracks: {
+      上半身: [[0, 0, 0, 0], [0.08, 0.30, 0, 0], [0.14, 0.38, 0, 0], [0.22, 0.42, 0, 0], [0.55, 0.42, 0, 0], [0.62, 0.36, 0, 0], [0.70, 0.24, 0, 0], [0.80, 0.10, 0, 0], [1, 0, 0, 0]],
+      首: [[0, 0, 0, 0], [0.08, 0.14, 0, 0], [0.14, 0.18, 0, 0], [0.22, 0.20, 0, 0], [0.55, 0.20, 0, 0], [0.62, 0.17, 0, 0], [0.70, 0.11, 0, 0], [0.80, 0.05, 0, 0], [1, 0, 0, 0]],
+      頭: [[0, 0, 0, 0], [0.14, 0.09, 0, 0], [0.22, 0.12, 0, 0], [0.55, 0.12, 0, 0], [0.70, 0.06, 0, 0], [1, 0, 0, 0]],
+      左腕: [[0, 0, 0, 0], [0.14, 0.22, 0, 0], [0.55, 0.22, 0, 0], [0.80, 0.05, 0, 0], [1, 0, 0, 0]],
+      右腕: [[0, 0, 0, 0], [0.14, 0.22, 0, 0], [0.55, 0.22, 0, 0], [0.80, 0.05, 0, 0], [1, 0, 0, 0]],
+      左ひじ: [[0, 0, 0, 0], [0.14, 0, 0, -0.22], [0.55, 0, 0, -0.22], [0.80, 0, 0, -0.05], [1, 0, 0, 0]],
+      右ひじ: [[0, 0, 0, 0], [0.14, 0, 0, 0.22], [0.55, 0, 0, 0.22], [0.80, 0, 0, 0.05], [1, 0, 0, 0]],
+    },
+  },
+  clap: {
+    label: '拍拍手', dur: 2.4,
+    // 拍手的视觉签名是"前臂竖起来"：肘强弯（z ±0.8~1.05）做拍打节奏，上臂只微前摆
+    tracks: {
+      左腕: [[0, 0, 0, 0], [0.10, 0.25, 0, 0], [0.16, 0.45, 0, 0], [0.88, 0.45, 0, 0], [0.94, 0.20, 0, 0], [1, 0, 0, 0]],
+      右腕: [[0, 0, 0, 0], [0.10, 0.25, 0, 0], [0.16, 0.45, 0, 0], [0.88, 0.45, 0, 0], [0.94, 0.20, 0, 0], [1, 0, 0, 0]],
+      左ひじ: [[0, 0, 0, 0], [0.16, 0, 0, -0.80], [0.24, 0, 0, -1.05], [0.32, 0, 0, -0.80], [0.40, 0, 0, -1.05], [0.48, 0, 0, -0.80], [0.56, 0, 0, -1.05], [0.64, 0, 0, -0.80], [0.72, 0, 0, -1.05], [0.80, 0, 0, -0.85], [0.90, 0, 0, -0.40], [1, 0, 0, 0]],
+      右ひじ: [[0, 0, 0, 0], [0.16, 0, 0, 0.80], [0.24, 0, 0, 1.05], [0.32, 0, 0, 0.80], [0.40, 0, 0, 1.05], [0.48, 0, 0, 0.80], [0.56, 0, 0, 1.05], [0.64, 0, 0, 0.80], [0.72, 0, 0, 1.05], [0.80, 0, 0, 0.85], [0.90, 0, 0, 0.40], [1, 0, 0, 0]],
+      上半身: [[0, 0, 0, 0], [0.16, 0.10, 0, 0], [0.88, 0.10, 0, 0], [0.94, 0.02, 0, 0], [1, 0, 0, 0]],
+    },
+  },
+  shy: {
+    label: '害羞', dur: 2.6,
+    tracks: {
+      左腕: [[0, 0, 0, 0], [0.10, 0.18, 0, 0], [0.16, 0.55, 0, 0], [0.88, 0.55, 0, 0], [0.95, 0.18, 0, 0], [1, 0, 0, 0]],
+      右腕: [[0, 0, 0, 0], [0.10, 0.18, 0, 0], [0.16, 0.55, 0, 0], [0.88, 0.55, 0, 0], [0.95, 0.18, 0, 0], [1, 0, 0, 0]],
+      左ひじ: [[0, 0, 0, 0], [0.16, 0, 0, -0.85], [0.88, 0, 0, -0.85], [0.95, 0, 0, -0.30], [1, 0, 0, 0]],
+      右ひじ: [[0, 0, 0, 0], [0.16, 0, 0, 0.85], [0.88, 0, 0, 0.85], [0.95, 0, 0, 0.30], [1, 0, 0, 0]],
+      首: [[0, 0, 0, 0], [0.16, 0, 0.12, 0.10], [0.36, 0, -0.08, -0.08], [0.56, 0, 0.10, 0.10], [0.76, 0, -0.06, -0.06], [0.90, 0, 0.04, 0.04], [1, 0, 0, 0]],
+      頭: [[0, 0, 0, 0], [0.16, 0.06, 0.06, 0.05], [0.36, 0.04, -0.05, -0.04], [0.56, 0.06, 0.05, 0.05], [0.76, 0.04, -0.03, -0.03], [1, 0, 0, 0]],
+      上半身: [[0, 0, 0, 0], [0.16, 0.12, 0, 0], [0.88, 0.12, 0, 0], [0.95, 0.04, 0, 0], [1, 0, 0, 0]],
+      上半身2: [[0, 0, 0, 0], [0.16, 0.06, 0, 0], [0.88, 0.06, 0, 0], [1, 0, 0, 0]],
+    },
+  },
+  think: {
+    label: '思考', dur: 3.2,
+    // e13 实测（手抚胸口 + 歪头）观感自然，保留形态；进出场改缓出密集键
+    tracks: {
+      右腕: [[0, 0, 0, 0], [0.05, -0.50, 0, 0], [0.10, -0.85, 0, 0], [0.15, -1.00, 0, 0], [0.88, -1.00, 0, 0], [0.93, -0.60, 0, 0], [1, 0, 0, 0]],
+      右ひじ: [[0, 0, 0, 0], [0.05, 0.40, 0, 0.70], [0.10, 0.95, 0, 1.10], [0.15, -0.35, 0, 1.30], [0.88, -0.35, 0, 1.30], [0.93, -0.20, 0, 0.80], [1, 0, 0, 0]],
+      右手首: [[0, 0, 0, 0], [0.15, -0.65, 0, 0], [0.88, -0.65, 0, 0], [1, 0, 0, 0]],
+      首: [[0, 0, 0, 0], [0.10, 0, 0, 0.06], [0.15, 0, 0, 0.15], [0.88, 0, 0, 0.15], [0.94, 0, 0, 0.05], [1, 0, 0, 0]],
+      頭: [[0, 0, 0, 0], [0.15, 0, 0.02, 0.08], [0.45, 0, 0.06, 0.08], [0.70, 0, -0.05, 0.06], [0.90, 0, 0.02, 0.08], [1, 0, 0, 0]],
+      上半身: [[0, 0, 0, 0], [0.15, 0, 0, -0.05], [0.90, 0, 0, -0.05], [1, 0, 0, 0]],
+      左腕: [[0, 0, 0, 0], [0.15, 0.12, 0, 0], [0.90, 0.12, 0, 0], [1, 0, 0, 0]],
+    },
+  },
+  listen: {
+    label: '侧耳听', dur: 3.4,
+    tracks: {
+      上半身: [[0,0,0,0], [.21,.07,-.035,-.045], [.64,.08,-.035,-.045], [.88,.025,0,-.015], [1,0,0,0]],
+      首: [[0,0,0,0], [.14,-.025,.09,-.06], [.30,-.04,.16,-.19], [.55,-.04,.16,-.19], [.69,.09,.12,-.15], [.80,-.015,.06,-.07], [1,0,0,0]],
+      頭: [[0,0,0,0], [.30,0,.06,-.085], [.55,0,.06,-.085], [.71,.055,.03,-.06], [1,0,0,0]],
+    },
+  },
+  softLaugh: {
+    label: '掩唇轻笑', dur: 3.5,
+    tracks: {
+      右腕: [[0,0,0,0], [.14,-.22,.25,0], [.31,-.50,.60,0], [.55,-.50,.60,0], [.77,-.38,.47,.025], [1,0,0,0]],
+      右ひじ: [[0,0,0,0], [.14,-.7,-.25,.66], [.32,-1.9,-.60,1.80], [.53,-1.85,-.60,1.74], [.76,-1.26,-.46,1.29], [.90,-.54,-.19,.5], [1,0,0,0]],
+      上半身2: [[0,0,0,0], [.32,.015,0,0], [.43,.05,0,0], [.51,.012,0,0], [.61,.039,0,0], [.73,.008,0,0], [1,0,0,0]],
+      右人指２: [[0,0,0,0], [.32,0,0,.1], [.43,0,0,.69], [.65,0,0,.52], [.80,0,0,.06], [1,0,0,0]],
+      右手首: [[0,0,0,0], [.32,.04,.12,0], [.49,.12,.27,.12], [.76,-.04,.04,-.04], [1,0,0,0]],
+      首: [[0,0,0,0], [.30,.04,.10,-.07], [.68,.06,.10,-.06], [1,0,0,0]],
+    },
+  },
+  headshake: {
+    label: '摇头', dur: 1.8,
+    tracks: {
+      首: [[0, 0, 0, 0], [0.10, 0, 0.26, 0], [0.24, 0, -0.26, 0], [0.38, 0, 0.26, 0], [0.52, 0, -0.24, 0], [0.64, 0, 0.18, 0], [0.76, 0, -0.12, 0], [0.88, 0, 0.06, 0], [1, 0, 0, 0]],
+      頭: [[0, 0, 0, 0], [0.12, 0, 0.14, 0], [0.26, 0, -0.14, 0], [0.40, 0, 0.14, 0], [0.54, 0, -0.12, 0], [0.66, 0, 0.09, 0], [0.78, 0, -0.05, 0], [1, 0, 0, 0]],
+      上半身: [[0, 0, 0, 0], [0.24, 0, 0.04, 0], [0.52, 0, -0.04, 0], [1, 0, 0, 0]],
+    },
+  },
+};
+
+/** 取 p 时刻某条轨道的 [x,y,z]。真实 MMD 关键帧是"线性+密集"（插值字节全 20，
+ *  自然感来自缓出布局），所以这里线性插值、键位密集——不要改回 smoothstep。 */
+function evalPmTrack(track, p) {
+  if (p <= track[0][0]) return track[0].slice(1);
+  const last = track[track.length - 1];
+  if (p >= last[0]) return last.slice(1);
+  for (let i = 0; i < track.length - 1; i++) {
+    const a = track[i], b = track[i + 1];
+    if (p >= a[0] && p <= b[0]) {
+      const span = b[0] - a[0];
+      const u = span > 0 ? (p - a[0]) / span : 1;
+      return [a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u, a[3] + (b[3] - a[3]) * u];
+    }
+  }
+  return last.slice(1);
+}
+
+const pmot = { name: null, t: 0 };
+/** 播一个程序化动作（与 VMD 互斥：VMD 优先）。busy 时返回 false 静默放弃。 */
+function playProcedural(name) {
+  const def = PMOTIONS[name];
+  if (!def || !window.__ready) return false;
+  if (motionPlaying || behavior.mode === 'walking') return false;
+  if (drowsy.on) exitDrowsy(false);
+  idleAct.kind = null;                        // 顶掉待机小动作
+  pmot.name = name;
+  pmot.t = 0;
+  say('（' + def.label + '）', 2);
+  return true;
+}
+function tickProcedural(dt) {
+  if (!pmot.name) return null;
+  const def = PMOTIONS[pmot.name];
+  pmot.t += dt;
+  const p = pmot.t / def.dur;
+  if (p >= 1) { pmot.name = null; return null; }
+  const out = {};
+  for (const [bone, track] of Object.entries(def.tracks)) {
+    const v = evalPmTrack(track, p);
+    out[bone] = { x: v[0], y: v[1], z: v[2] };
+  }
+  return out;
 }
 
 /** 把一句话交给她（与输入框发送同一条队列；displayText 可自定义气泡文案） */
@@ -1705,19 +2050,42 @@ if (micBtn) {
   micBtn.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
-// ── 快速调大小的小按钮（鼠标挨着她时出现，2026-10-11 用户点单）─────
+// 滑块跟随窗口右下角；拖动中保持鼠标接管，避免透明画布穿透造成断拖。
 const sizeCtl = document.getElementById('sizeCtl');
-function sizeCtlShow(on) { sizeCtl?.classList.toggle('show', !!on); }
-function positionSizeCtl() {
-  if (!sizeCtl || !sizeCtl.classList.contains('show') || !lastRect) return;
-  const x = Math.max(6, Math.min(window.innerWidth - 44, lastRect.x + lastRect.w - 38));
-  const y = Math.max(6, Math.min(window.innerHeight - 84, lastRect.y + lastRect.h * 0.30));
-  sizeCtl.style.left = Math.round(x) + 'px';
-  sizeCtl.style.top = Math.round(y) + 'px';
+const sizeRange = document.getElementById('sizeRange');
+let sizePointer = null;
+let sizeRequest = 0;
+async function syncSizeRange() {
+  const request = ++sizeRequest;
+  const range = await window.pet?.sizeRange?.();
+  if (!range || request !== sizeRequest || sizePointer !== null) return;
+  sizeRange.min = range.min;
+  sizeRange.max = range.max;
+  sizeRange.value = range.value;
 }
-document.getElementById('sizeUp')?.addEventListener('click', (e) => { e.stopPropagation(); window.pet?.scale?.(1.08); });
-document.getElementById('sizeDown')?.addEventListener('click', (e) => { e.stopPropagation(); window.pet?.scale?.(1 / 1.08); });
-sizeCtl?.addEventListener('pointerdown', (e) => e.stopPropagation());
+function sizeCtlShow(on) {
+  if (sizePointer !== null) return;
+  sizeCtl.classList.toggle('show', on);
+  if (on) syncSizeRange();
+}
+sizeRange.addEventListener('pointerdown', e => {
+  sizePointer = e.pointerId;
+  sizeRange.setPointerCapture(e.pointerId);
+  window.pet?.sizing?.(true);
+});
+sizeRange.addEventListener('input', () => window.pet?.sizeWidth?.(sizeRange.valueAsNumber));
+function finishSizeDrag() {
+  if (sizePointer === null) return;
+  sizePointer = null;
+  window.pet?.sizing?.(false);
+  syncSizeRange();
+}
+sizeRange.addEventListener('lostpointercapture', finishSizeDrag);
+sizeRange.addEventListener('pointercancel', finishSizeDrag);
+window.addEventListener('blur', finishSizeDrag);
+window.addEventListener('resize', () => {
+  if (sizePointer === null && sizeCtl.classList.contains('show')) syncSizeRange();
+});
 
 // ── 锁定位置（防误拖，2026-10-11 用户点单）──────────────────────────
 function toggleLock() {
@@ -1859,7 +2227,8 @@ function reportHitRect() {
     || Math.abs(rect.w - lastRect.w) > 2 || Math.abs(rect.h - lastRect.h) > 2;
   if (changed) {
     lastRect = rect;
-    window.pet?.hitRect(rect);
+    const box = sizeCtl.getBoundingClientRect();
+    window.pet?.hitRect({ ...rect, control: { x: box.x, y: box.y, w: box.width, h: box.height } });
     window.__hitRect = rect;
   }
   reportStateSyncHitRect();
@@ -1887,7 +2256,7 @@ function updateInteractive() {
   const insidePanel = panelRect
     && cursorPos.x >= panelRect.x && cursorPos.x <= panelRect.x + panelRect.w
     && cursorPos.y >= panelRect.y && cursorPos.y <= panelRect.y + panelRect.h;
-  let interactive = !!insidePanel;
+  let interactive = !!insidePanel || sizePointer !== null || sizeCtl.contains(document.elementFromPoint(cursorPos.x, cursorPos.y));
   if (!interactive && mesh && r && cursorPos.x >= r.x && cursorPos.x <= r.x + r.w
       && cursorPos.y >= r.y && cursorPos.y <= r.y + r.h) {
     const gl = renderer.getContext();
@@ -1934,6 +2303,9 @@ function buildChair() {
   const ivory = new THREE.MeshStandardMaterial({ color: 0xf4f0e8, roughness: 0.6, transparent: true, opacity: 0 });
   const blush = new THREE.MeshStandardMaterial({ color: 0xf5c6cf, roughness: 0.85, transparent: true, opacity: 0 });
   chairMats.push(gold, ivory, blush);
+  // 2026-11-15：OutlineEffect 对没有 outlineParameters 的材质也照样描（visible 跟原材质），
+  // 椅子必须显式关掉，否则坐着时会多出一圈黑边。
+  for (const m of chairMats) m.userData.outlineParameters = { visible: false };
   const W = chairCfg.seatW; const D = chairCfg.seatD;
   // 软坐垫：压扁的球（顶面贴着本地 y=0）
   const pillow = new THREE.Mesh(new THREE.SphereGeometry(W / 2, 24, 16), blush);
@@ -2022,7 +2394,6 @@ function tick() {
     // 0.25s 的陈旧度对悬停判定无感；渲染层→主进程的常驻 IPC 频次减半。
     if (hitTimer > 0.25) { hitTimer = 0; reportHitRect(); }
     updateInteractive();
-    positionSizeCtl();          // 大小按钮跟着她挪（2026-10-11）
     syncSitTall();              // 坐姿加高/还原窗口（2026-10-11）
   }
   if (state.bubbleUntil && performance.now() / 1000 > state.bubbleUntil) {
@@ -2031,7 +2402,8 @@ function tick() {
   }
   window.__mouth = Number(mouthValue.toFixed(3));
   window.__voicePlaying = voicePlaying;
-  renderer.render(scene, camera);
+  if (OUTLINE_ON) outlineEffect.render(scene, camera);   // 正常渲染 + 描边 pass（背面外扩）
+  else renderer.render(scene, camera);
   requestAnimationFrame(tick);
 }
 
@@ -2089,6 +2461,67 @@ mmdLoader.load(
         }
       }
       window.__maxAnisotropy = maxAniso;   // 调试/验收用
+    }
+    // ── fresnel rim（2026-11-15）：MMDToonShader 已加 uniform，这里按参数打开 ──
+    // 原来的"rim"只是一盏朝后的方向光；这个给边缘一个真正的视角依赖高光。
+    // ?rim= 强度（0 关，默认 0.30）/?rimpow= 幂次（默认 2.6）/?rimcol= 十六进制颜色（默认暖白）。
+    {
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const rimStrength = params.has('rim') ? Number(params.get('rim')) : (furSleeveForm ? 0.14 : 0.30);
+      const rimPower = Number(params.get('rimpow')) || 2.6;
+      const rimColor = new THREE.Color(parseInt(params.get('rimcol') || 'fff1e0', 16));
+      for (const material of materials) {
+        if (!material?.uniforms?.rimStrength) continue;
+        material.uniforms.rimStrength.value = rimStrength;
+        material.uniforms.rimPower.value = rimPower;
+        material.uniforms.rimColor.value.copy(rimColor);
+      }
+      window.__rim = { strength: rimStrength, power: rimPower };
+      // 描边粗细整体缩放（?outscale=）
+      if (OUT_SCALE !== 1) {
+        for (const material of materials) {
+          const op = material?.userData?.outlineParameters;
+          if (op && op.thickness !== undefined) op.thickness *= OUT_SCALE;
+        }
+      }
+      // ── 眼部防过曝（2026-11-15 诊断，证据见 research/visual-check-模型精细度-20261115/）──
+      // 症状：虹膜贴图的深紫+金瞳环被渲染成粉蓝白（用户对照人物卡反馈"眼睛白白的"）。
+      // 运行时逐层实验定位（round3/4/6/7）：隐藏 hi 高光层/白眼球层/关眼 rim 都无效；
+      // 根因是 ambient(1.9) + 眼球正面 toon 渐变照度把 Eye_D 的中间调推过 1.0 → 过曝洗色
+      // （Neutral tonemap 再把过曝区压成粉蓝）。
+      // 修复（round7 四变体对比选定 I）：只压虹膜基层——toon 渐变关 + emissive 清零 +
+      // color 压暗（0.75，round9 扫描 0.55/0.65/0.72/0.80 后按用户"略深了"反馈定值；
+      // 0.55 偏深、0.80 略亮）。眼白层/高光层/睫毛全部不动（眼白保持纯白、高光保留"神"）。
+      // 规则按名字匹配虹膜基层：达妮娅管线 MI_Eye1/MI_Eye2、爱弥斯 MI_Eye、西格莉卡 Eye_
+      // （各模型虹膜基层都是 360 面 + Eye*_D 贴图，同构）。?iris=0.68 现场微调；
+      // ?eyeflat=1 完全恢复原始行为。
+      if (params.get('eyeflat') !== '1') {
+        const irisK = Number(params.get('iris')) || 0.75;
+        let irisMats = 0;
+        for (const material of materials) {
+          if (!material?.uniforms?.gradientMap) continue;
+          const nm = (material.name || '').toLowerCase();
+          if (!/^(mi_eye\d*|eye_)$/.test(nm)) continue;
+          // 红形态的 Eye1_D 已绘制完整的深紫、青蓝与金环渐变。基层按原图显示，
+          // 高光仍由原模型的独立材质绘制，避免场景填充光或色调映射二次改变眼色。
+          if (furSleeveForm && nm === 'mi_eye1') {
+            material.color.setScalar(Number(params.get('iris')) || 1);
+            material.toneMapped = false;
+            material.fragmentShader = material.fragmentShader.replace(
+              '#include <opaque_fragment>',
+              'outgoingLight = diffuseColor.rgb;\n#include <opaque_fragment>'
+            );
+            irisMats++;
+            continue;
+          }
+          material.color.setScalar(irisK);
+          material.uniforms.gradientMap.value = null;
+          material.emissive.setScalar(0);
+          irisMats++;
+        }
+        window.__irisFix = irisMats;
+        window.__irisK = furSleeveForm ? (Number(params.get('iris')) || 1) : irisK;
+      }
     }
     // ── 形态条件化材质修复（2026-10-25）：黑娅娅胸口"声痕"镂空板透桌面 ──
     // 现象：blue 形态胸口星形饰件区域半透明，桌面文字穿透（用户截图 + blue-before-capture.png
@@ -2172,11 +2605,21 @@ mmdLoader.load(
       });
     }
     setInterval(pollHerMessages, 4000);
+    startGazePoll();               // 全局鼠标跟随（眼神）——模型就位后才开始轮询
+    // 表情诊断（2026-11-15）：按"角色中立名"核对实际存在的 morph，配新模型时一眼看出缺什么。
+    // setMorph 对缺失名字安全 no-op 并返回 false，所以这里置 0 无任何视觉影响。
+    window.__morphCheck = {
+      blink: setMorph(M('まばたき'), 0), left: setMorph(M('left'), 0), right: setMorph(M('right'), 0),
+      up: setMorph(M('up'), 0), down: setMorph(M('down'), 0),
+      mouth: setMorph(M('口'), 0), smile: setMorph(M('にこり'), 0), laugh: setMorph(M('笑い'), 0),
+      blush: setMorph(M('照れ'), 0), surprise: setMorph(M('びっくり'), 0), smileEyes: setMorph(M('笑い目'), 0),
+    };
     setTimeout(async () => {
       const st = await window.pet?.bridgeStatus?.();
       if (st?.ok) {
         await pollHerMessages();
         say('我在这儿呢～', 4);
+        playProcedural('greeting');      // 2026-11-15：连线成功打个招呼（程序化动作）
       } else {
         say('（连不上她的那边，先自己待会儿）', 5);
       }
@@ -2226,6 +2669,7 @@ window.pet?.onCommand?.((cmd) => {
     say(label ? '（换了个姿势：' + label + '）' : '', 2);
   }
   if (cmd.startsWith('motion:')) playMotion(cmd.slice(7));
+  if (cmd.startsWith('pmotion:')) playProcedural(cmd.slice(8));
   if (cmd === 'free:toggle') {
     behavior.free = !behavior.free;
     if (!behavior.free) window.pet?.walkStop?.();
@@ -2975,6 +3419,7 @@ function mirrorGrantTracks(clip) {
 function playMotion(fileName) {
   if (!mesh) return;
   if (drowsy.on) exitDrowsy(false);          // 要播动作先安静地醒过来
+  pmot.name = null;                          // VMD 优先：顶掉程序化动作
   window.__motionError = null;
   const url = (viaProtocol ? 'denia://motions/' : '/motions/') + encodeURIComponent(fileName);
   const loop = /idle|待机|呼吸/i.test(fileName);
@@ -2995,10 +3440,12 @@ function playMotion(fileName) {
     //    袖子照旧跟骨走；袖子的"僵"改由动作文件里的腕捩/手捩（扭腕骨）来缓解。
     action.play();
     motionPlaying = true;
+    document.body.classList.add('motioning');   // 气泡挪到左上角，别盖住全身取景时的脸
     mixer.addEventListener('finished', () => {
       motionFade = { from: snapshotBoneQuats(), t: 0, dur: 0.35 };  // 淡出：从动作最后一帧滑回姿态
       motionPlaying = false;
       mixer = null;
+      document.body.classList.remove('motioning');
       if (motionRestoreMode) { setPhysicsMode(motionRestoreMode); motionRestoreMode = null; }
       setPosture(postureTarget);          // 动作结束后回到当前姿态
     });
@@ -3011,6 +3458,17 @@ function playMotion(fileName) {
 }
 
 window.__playMotion = playMotion;
+window.__playProcedural = playProcedural;   // 2026-11-15：程序化动作调试/冒烟用
+// ── 画质/眼神/小动作的调试钩子（2026-11-15，冒烟与 A/B 用）────────────
+window.__renderer = renderer;
+window.__outlineEffect = outlineEffect;
+window.__gazeDebug = (x, y) => {   // 伪装全局光标（窗口内坐标），验证眼神方向用
+  gaze.sx = (window.screenX || 0) + x;
+  gaze.sy = (window.screenY || 0) + y;
+  gaze.ts = performance.now();
+};
+window.__idleActState = () => ({ kind: idleAct.kind, t: +idleAct.t.toFixed(2), nextIn: Math.max(0, Math.round(idleAct.nextAt - clock.elapsedTime)) });
+window.__forceIdleAct = (k) => { if (!IDLE_ACTIONS[k]) return false; idleAct.kind = k; idleAct.t = 0; return true; };
 window.__fakeSpeak = (sec) => { state.speakingUntil = performance.now() / 1000 + Number(sec || 5); };
 window.__forceGesture = (idx) => {
   const i = Number(idx);
