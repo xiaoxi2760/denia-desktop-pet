@@ -67,6 +67,8 @@ const petIdRaw = (PET_ARG ? PET_ARG.slice(6) : 'yaya').trim();
 const { PETS, announce, launchInstance } = require('./role-registry.cjs');
 const PET_ID = PETS[petIdRaw] ? petIdRaw : 'yaya';
 const PET = PETS[PET_ID];
+const profileRoot = app.getPath('userData');
+const voiceDir = path.join(profileRoot, 'role-voice');
 try {
   if (PET_ID !== 'yaya') app.setPath('userData', path.join(app.getPath('userData'), PET_ID));
 } catch { /* 改不了就共用，只影响缓存隔离 */ }
@@ -698,35 +700,68 @@ function normalizeLauncherCfg(cfg) {
     size: Object.hasOwn(LAUNCHER_SIZES, c.size) ? c.size : DEFAULT_LAUNCHER_SIZE,
     dpr: LAUNCHER_DPRS.some((d) => d.value === Number(c.dpr)) ? Number(c.dpr) : 2,
     phys: LAUNCHER_PHYS.some((p) => p.key === c.phys) ? c.phys : 'off',
-    roleVoice: c.roleVoice !== false,
+    ...(typeof c.roleVoice === 'boolean' ? { roleVoice: c.roleVoice } : {}),
     skip: !!c.skip,
     // maybeShowHideHint 的记录也在这里保留；旧 normalize 会把它丢掉，导致每次重启都弹。
     hideHintShown: !!c.hideHintShown,
   };
 }
 let openingClaimed = false;
-ipcMain.handle('pet:opening-voice', (event) => {
+const roleByForm = Object.fromEntries(Object.entries(PETS).flatMap(([id, pet]) => pet.forms.map(form => [form, id])));
+function voiceFor(form) {
+  const id = roleByForm[form] || PET_ID;
+  let enabled = true;
+  try {
+    enabled = JSON.parse(fs.readFileSync(path.join(voiceDir, id + '.json'), 'utf8')) !== false;
+  } catch {
+    // 旧开关只控制莉莉的录音；只有莉莉沿用它。
+    if (id === 'lily') {
+      for (const profile of [path.join(profileRoot, 'lily'), profileRoot]) {
+        try {
+          const old = JSON.parse(fs.readFileSync(path.join(profile, 'launcher.json'), 'utf8'));
+          if ((roleByForm[old.form] === 'lily' || (!old.form && profile !== profileRoot)) && typeof old.roleVoice === 'boolean') {
+            enabled = old.roleVoice;
+            break;
+          }
+        } catch { /* 此实例没有旧偏好 */ }
+      }
+    }
+  }
+  return { id, form, name: id === 'yaya' ? '达妮娅' : PETS[id].name, enabled };
+}
+ipcMain.handle('pet:opening-voice', (event, form) => {
   if (!win || event.sender !== win.webContents) return null;
   const opening = !openingClaimed;
   openingClaimed = true;
-  return { enabled: launcherCfg.roleVoice, opening };
+  return { ...voiceFor(form), opening };
 });
-function publishRoleVoice() {
-  for (const w of [win, launcherWin, settingsWin]) {
-    if (w && !w.isDestroyed()) w.webContents.send('pet:role-voice', launcherCfg.roleVoice);
+function publishRoleVoice(changedId) {
+  const pref = voiceFor(win ? currentForm : launcherCfg.form);
+  if (launcherWin && !launcherWin.isDestroyed()) {
+    const launcherPref = PETS[changedId] ? voiceFor(PETS[changedId].forms[0]) : pref;
+    launcherWin.webContents.send('pet:role-voice', launcherPref);
+  }
+  if (changedId && pref.id !== changedId) return;
+  for (const w of [win, settingsWin]) {
+    if (w && !w.isDestroyed()) w.webContents.send('pet:role-voice', pref);
   }
 }
-function setRoleVoice(enabled) {
-  if (typeof enabled !== 'boolean') return;
-  launcherCfg.roleVoice = enabled;
-  writeLauncherCfg(launcherCfg);
-  publishRoleVoice();
+function setRoleVoice(form, enabled) {
+  if (!FORM_KEYS_ALL.includes(form) || typeof enabled !== 'boolean') return;
+  const file = path.join(voiceDir, roleByForm[form] + '.json');
+  fs.mkdirSync(voiceDir, { recursive: true });
+  const temp = file + '.' + process.pid + '.tmp';
+  fs.writeFileSync(temp, JSON.stringify(enabled));
+  fs.renameSync(temp, file);
+  publishRoleVoice(roleByForm[form]);
   refreshTrayMenu();
 }
-ipcMain.on('pet:set-role-voice', (_event, enabled) => setRoleVoice(enabled));
+ipcMain.on('pet:set-role-voice', (_event, form, enabled) => setRoleVoice(form, enabled));
 function roleVoiceItem() {
-  return { label: '播放莉莉角色语音', type: 'checkbox', checked: launcherCfg.roleVoice,
-    click: item => setRoleVoice(item.checked) };
+  const form = win ? currentForm : launcherCfg.form;
+  const pref = voiceFor(form);
+  return { label: '播放' + pref.name + '角色语音', type: 'checkbox', checked: pref.enabled,
+    click: item => setRoleVoice(form, item.checked) };
 }
 function petQueryFromCfg(cfg) {
   const q = new URLSearchParams();
@@ -788,15 +823,16 @@ ipcMain.handle('pet:launcher-state', () => {
     const { w, h } = fitToScreen(width, height, area);
     return [key, w + ' × ' + h];
   }));
-  return { petName: PET.name, cfg: launcherCfg, forms: LAUNCHER_FORMS.filter(f => FORM_KEYS.includes(f.key) || f.key === launcherCfg.form), sizes, sizeHints,
+  return { voiceByForm: Object.fromEntries(FORM_KEYS_ALL.map(form => [form, voiceFor(form)])), voiceForm: win ? currentForm : launcherCfg.form, petName: PET.name, cfg: launcherCfg, forms: LAUNCHER_FORMS.filter(f => FORM_KEYS.includes(f.key) || f.key === launcherCfg.form), sizes, sizeHints,
     dprs: LAUNCHER_DPRS, phys: LAUNCHER_PHYS, running: !!win };
 });
 
 ipcMain.on('pet:launcher-launch', (_e, raw) => {
   const previous = launcherCfg;
-  launcherCfg = normalizeLauncherCfg({ ...launcherCfg, ...(raw || {}) });
+  const { roleVoice: selectedVoice, ...options } = raw || {};
+  launcherCfg = normalizeLauncherCfg({ ...launcherCfg, ...options });
+  if (typeof selectedVoice === 'boolean') setRoleVoice(launcherCfg.form, selectedVoice);
   writeLauncherCfg(launcherCfg);
-  if (previous.roleVoice !== launcherCfg.roleVoice) publishRoleVoice();
   const query = petQueryFromCfg(launcherCfg);
   const size = LAUNCHER_SIZES[launcherCfg.size] || LAUNCHER_SIZES[DEFAULT_LAUNCHER_SIZE];
   if (win) {
@@ -1357,6 +1393,7 @@ ipcMain.on('pet:ui-state', (_e, st) => {
   }
   if (typeof st.form === 'string' && FORM_KEYS_ALL.includes(st.form) && st.form !== currentForm) {
     currentForm = st.form;
+    publishRoleVoice();
     launcherCfg.form = currentForm;
     writeLauncherCfg(launcherCfg);
     dirtyTray = true;
@@ -2498,6 +2535,14 @@ if (!app.requestSingleInstanceLock({ pet: PET_ID, managerAction }) || managerAct
       ses.setPermissionCheckHandler((_wc, permission) => permission === 'media');
     } catch { /* 权限接口异常也不该拦启动 */ }
     registerProtocol();
+    try {
+      fs.mkdirSync(voiceDir, { recursive: true });
+      fs.watch(voiceDir, { persistent: false }, (_event, name) => {
+        if (!name || !String(name).endsWith('.json')) return;
+        publishRoleVoice(path.basename(String(name), '.json'));
+        refreshTrayMenu();
+      });
+    } catch { /* 当前实例仍会在设置和切换角色时更新 */ }
     try { initializeCompanionV3(); }
     catch { companionV3 = null; }
     try { initializeStateSync(); }

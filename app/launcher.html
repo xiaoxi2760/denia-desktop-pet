@@ -102,7 +102,7 @@
 
   <h2>衣服头发飘动（物理）</h2>
   <div class="opts" id="phys"></div>
-  <label class="skip"><input type="checkbox" id="roleVoice"> 播放莉莉角色语音（含开场问候）</label>
+  <label class="skip"><input type="checkbox" id="roleVoice"> <span id="roleVoiceLabel">播放角色语音</span></label>
 
   </section>
   <section id="connections" hidden>
@@ -275,7 +275,7 @@
       radioGroup(document.getElementById('phys'), 'phys',
         state.phys.map((p) => ({ key: p.key, label: p.label, desc: p.desc })),
         cfg.phys || 'off', true);
-      document.getElementById('roleVoice').checked = cfg.roleVoice !== false;
+      showVoiceChoice();
       document.getElementById('skip').checked = !!cfg.skip;
       document.getElementById('launch').disabled = false;
       if (state.running) {
@@ -500,7 +500,20 @@
       }
     });
 
-    window.pet?.onRoleVoice?.(enabled => { document.getElementById('roleVoice').checked = enabled; });
+    function showVoiceChoice() {
+      const pref = state?.voiceByForm?.[pick('form') || state?.cfg?.form];
+      if (!pref) return;
+      document.getElementById('roleVoiceLabel').textContent = '播放' + pref.name + '角色语音';
+      document.getElementById('roleVoice').checked = pref.enabled;
+    }
+    document.getElementById('forms').addEventListener('change', showVoiceChoice);
+    window.pet?.onRoleVoice?.(pref => {
+      if (!state?.voiceByForm) return;
+      for (const saved of Object.values(state.voiceByForm)) {
+        if (saved.id === pref.id) saved.enabled = pref.enabled;
+      }
+      if (state.voiceByForm[pick('form')]?.id === pref.id) showVoiceChoice();
+    });
     document.getElementById('launch').addEventListener('click', () => {
       if (!window.pet?.launcherLaunch) return;
       const dpr = pick('dpr');

@@ -1749,7 +1749,8 @@ function stopRoleVoice() {
   roleVoiceEpoch++;
   if (currentAudio?.roleLine) currentAudio.__retire(true);
 }
-window.pet?.onRoleVoice?.(enabled => {
+window.pet?.onRoleVoice?.(({ enabled, form }) => {
+  if (form !== formKey) return;
   roleVoiceEnabled = enabled;
   if (!enabled) stopRoleVoice();
 });
@@ -3754,7 +3755,7 @@ function installModel(next, loaded) {
     window.__ready = true;
     if (first) {
       const epoch = roleVoiceEpoch;
-      window.pet?.claimOpeningVoice?.().then(pref => {
+      window.pet?.claimOpeningVoice?.(formKey).then(pref => {
         if (!pref || epoch !== roleVoiceEpoch) return;
         roleVoiceEnabled = pref.enabled;
         if (pref.opening) playLilyLine('opening');
