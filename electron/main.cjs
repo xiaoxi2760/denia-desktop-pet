@@ -1015,8 +1015,9 @@ function createWindow(opts = {}) {
   win.on('enter-full-screen', () => { try { win.setFullScreen(false); } catch { /* 忽略 */ } schedulePetBoundsGuard(); });
 
   win.loadURL(`${SCHEME}://app/index.html${opts.query ? '?' + opts.query : ''}`);
-  win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { modelState = 'loading'; stateSyncHitRect = null; hitRect = null; sizeAnchor = null; hoverControls = false; } });
-  win.on('closed', () => { win = null; stateSyncHitRect = null; });
+  win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { modelState = 'loading'; stateSyncHitRect = null; hitRect = null; sizeAnchor = null; rendererCaptureLock = false; lastCursorInWin = null; } });
+  win.on('blur', () => { rendererCaptureLock = false; });
+  win.on('closed', () => { win = null; stateSyncHitRect = null; rendererCaptureLock = false; lastCursorInWin = null; });
 }
 
 function containsRect(rect, x, y) {
@@ -1024,21 +1025,40 @@ function containsRect(rect, x, y) {
 }
 
 let sizeAnchor = null;
-let hoverControls = false;
+let rendererCaptureLock = false;
+let lastCursorInWin = null;
 function applyHitTest() {
-  if (!win || dragging) return;
+  if (!win || win.isDestroyed?.() || dragging) return;
+  if (sizeAnchor || rendererCaptureLock) {
+    if (interactive !== true) {
+      interactive = true;
+      win.setIgnoreMouseEvents(false);
+    }
+    return;
+  }
   const cursor = screen.getCursorScreenPoint();
   const bounds = win.getBounds();
-  const inside = !!sizeAnchor || containsRect(hitRect?.control, cursor.x - bounds.x, cursor.y - bounds.y)
-    || containsRect(hitRect, cursor.x - bounds.x, cursor.y - bounds.y)
-    || containsRect(stateSyncHitRect, cursor.x - bounds.x, cursor.y - bounds.y);
-  if (inside !== interactive) {
-    interactive = inside;
-    win.setIgnoreMouseEvents(!inside, { forward: true });
+  const lx = Math.round(cursor.x - bounds.x);
+  const ly = Math.round(cursor.y - bounds.y);
+  const inWindow = lx >= 0 && ly >= 0 && lx < bounds.width && ly < bounds.height;
+  if (!inWindow) {
+    if (lastCursorInWin !== null) {
+      lastCursorInWin = null;
+      win.webContents.send('pet:cursor', null);
+    }
+    if (interactive !== false) {
+      interactive = false;
+      win.setIgnoreMouseEvents(true, { forward: true });
+    }
+    return;
   }
-  if (inside !== hoverControls) {
-    hoverControls = inside;
-    win.webContents.send('pet:command', inside ? 'cursor:over' : 'cursor:out');
+  if (!lastCursorInWin || lastCursorInWin.x !== lx || lastCursorInWin.y !== ly) {
+    lastCursorInWin = { x: lx, y: ly };
+    win.webContents.send('pet:cursor', lastCursorInWin);
+  }
+  if (containsRect(stateSyncHitRect, lx, ly) && interactive !== true) {
+    interactive = true;
+    win.setIgnoreMouseEvents(false);
   }
 }
 
@@ -1254,6 +1274,7 @@ ipcMain.on('pet:sizing', (event, active) => {
     win.setIgnoreMouseEvents(false);
   } else {
     sizeAnchor = null;
+    lastCursorInWin = null;
   }
 });
 ipcMain.on('pet:size-width', (event, value) => {
@@ -1364,11 +1385,18 @@ function feedHer(kind) {
 }
 
 ipcMain.on('pet:hit-rect', (_e, rect) => { hitRect = rect; });
-ipcMain.on('pet:set-interactive', (_e, value) => {
+ipcMain.on('pet:set-interactive', (_e, payload) => {
+  const value = typeof payload === 'object' && payload !== null ? !!payload.interactive : !!payload;
+  if (typeof payload === 'object' && payload !== null && typeof payload.lock === 'boolean') {
+    rendererCaptureLock = payload.lock;
+  }
   if (dragging || sizeAnchor) return;
   if (interactive === value) return;
   interactive = value;
-  if (win) win.setIgnoreMouseEvents(!value, { forward: true });
+  if (win && !win.isDestroyed?.()) {
+    if (value) win.setIgnoreMouseEvents(false);
+    else win.setIgnoreMouseEvents(true, { forward: true });
+  }
 });
 ipcMain.on('pet:context-menu', () => {
   if (!win) return;
@@ -1562,6 +1590,7 @@ ipcMain.on('pet:drag-start', () => {
 });
 ipcMain.on('pet:drag-end', () => {
   dragging = false;
+  lastCursorInWin = null;
   if (win) anchorY = win.getPosition()[1] - poseWindowDy;   // 拖动后重新记锚点
 });
 // 坐/趴/蹲 时把窗口整体下移（下半身落到任务栏下面），坐标以"站姿锚点"为基准
@@ -1581,7 +1610,7 @@ ipcMain.on('pet:window-offset', (_e, dy) => {
 let walkTimer = null;
 
 ipcMain.handle('pet:get-screen', () => {
-  const d = screen.getPrimaryDisplay();
+  const d = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
   return { workArea: d.workArea, bounds: win ? win.getBounds() : null, walking: !!walkTimer };
 });
 
@@ -1609,7 +1638,7 @@ function readForeground() {
 }
 
 ipcMain.handle('pet:env', async () => {
-  const d = screen.getPrimaryDisplay();
+  const d = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
   const mouse = screen.getCursorScreenPoint();
   // 2026-10-25：前台窗口缓存 3s → 15s。渲染层每 9s 来问一次 pet:env，原 3s TTL
   // 等于每次都过期 → 每 9 秒新起一个 foreground.exe 子进程。"她在看什么"这种

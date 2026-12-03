@@ -65,5 +65,11 @@ contextBridge.exposeInMainWorld('pet', {
   },
   openSettings: () => ipcRenderer.send('pet:open-settings'),
   onCommand: (fn) => ipcRenderer.on('pet:command', (_e, cmd) => fn(cmd)),
+  onCursor: (fn) => {
+    if (typeof fn !== 'function') return () => {};
+    const listener = (_e, pos) => fn(pos);
+    ipcRenderer.on('pet:cursor', listener);
+    return () => ipcRenderer.removeListener('pet:cursor', listener);
+  },
   onFeed: (fn) => ipcRenderer.on('pet:feed', (_e, payload) => fn(payload)),
 });

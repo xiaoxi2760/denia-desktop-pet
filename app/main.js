@@ -10,6 +10,26 @@ import { createSparseMorphController } from './lib/SparseMorphController.js';
 import { getCheekProfile, buildCheekMorphWhitelist } from './lib/cheek/profiles.js';
 import { createCheekReactionEngine } from './lib/cheek/CheekReactionEngine.js';
 import { createCheekSfx } from './lib/cheek/CheekSfx.js';
+import {
+  cssToFramebufferSampleBox,
+  maxAlphaInBuffer,
+  evaluateHitTest,
+  createHoverControlController,
+} from './lib/HitTest.js';
+import {
+  getRoleUiMeta,
+  classifyComposerKeydown,
+  createChatStore,
+} from './lib/ComposerState.js';
+import {
+  analyzeReplyEmotion,
+  createReplyEmotionController,
+} from './lib/ReplyEmotion.js';
+import {
+  classifyBodyRegion,
+  pickRoleReactionLine,
+  createHeadpatEngine,
+} from './lib/HeadpatInteraction.js';
 
 const params = new URLSearchParams(location.search);
 const upperBodyView = params.get('view') !== 'full';
@@ -86,6 +106,20 @@ const modelRoot = viaProtocol ? 'denia://model/' : '/model/';
 const hud = document.getElementById('hud');
 const bubbleEl = document.getElementById('bubble');
 const status = (t) => { hud.textContent = t; window.__status = t; };
+let currentRoleName = getRoleUiMeta(formKey, PET_ID).roleName;
+function applyRoleCssVars(key = formKey) {
+  const meta = getRoleUiMeta(key, PET_ID);
+  currentRoleName = meta.roleName;
+  const rootStyle = document.documentElement.style;
+  rootStyle.setProperty('--accent', meta.accent);
+  rootStyle.setProperty('--accent-border', meta.accentBorder);
+  rootStyle.setProperty('--accent-soft', meta.accentSoft);
+  rootStyle.setProperty('--accent-glow', meta.accentGlow);
+  rootStyle.setProperty('--accent-btn', meta.accentBtn);
+  document.title = `${meta.roleName} · 桌宠`;
+  return meta;
+}
+applyRoleCssVars(formKey);
 const stateSyncPanel = window.DeniaPetStatePanel?.createPetStatePanel(
   document.getElementById('petStatePanel'), window.pet,
 ) || { getHitRect: () => null, destroy: () => {} };
@@ -783,6 +817,14 @@ let cheekProfile = getCheekProfile(formKey);
 rebuildManagedSymMorphs(cheekProfile);
 let lastCheekFrame = null;
 const cheekOwnedMorphs = new Set();
+const replyEmotion = createReplyEmotionController({ motionCooldownMs: 4500 });
+const headpatEngine = createHeadpatEngine({ bubbleCooldownMs: 4200, sparkleIntervalMs: 460 });
+let lastHeadpatFrame = null;
+let lastReplyEmotionFrame = null;
+let headpatPointer = null;
+const emotionOwnedMorphs = new Set();
+let activeSparkleCount = 0;
+let lastDailyLine = '';
 
 function applyIdle(dt, t) {
   const breathe = Math.sin(t * 1.15);
@@ -814,24 +856,43 @@ function applyIdle(dt, t) {
     ? cheekEngine.update({ dt, now: performance.now(), naturalBlink: state.blink })
     : null;
   lastCheekFrame = cheekFrame;
+  const nowMs = performance.now();
+  if (cheekFrame?.isActive && (headpatPointer !== null || lastHeadpatFrame?.active)) {
+    headpatEngine.cancel();
+    headpatPointer = null;
+  }
+  const headpatFrame = cheekFrame?.isActive ? null : headpatEngine.update({ dt, now: nowMs });
+  lastHeadpatFrame = headpatFrame;
+  const emotionFrame = replyEmotion.update(dt, nowMs);
+  lastReplyEmotionFrame = emotionFrame;
 
   applyPosture(dt);
 
   // 最终旋转 = 模型默认姿态 + 姿态偏移（坐/趴/蹲/靠） + 待机微动
   const waveLift = state.wave * 0.9;
   const ZERO = { x: 0, y: 0, z: 0 };
+  const emotionWeight = cheekFrame?.isActive ? 0 : Math.max(0, 1 - (headpatFrame?.intensity || 0));
+  const patNeck = headpatFrame?.headPose?.neck || ZERO;
+  const patHead = headpatFrame?.headPose?.head || ZERO;
+  const patUpper = headpatFrame?.headPose?.upperBody || ZERO;
+  const emoNeck = emotionFrame?.headPose?.neck || ZERO;
+  const emoHead = emotionFrame?.headPose?.head || ZERO;
   const idle = {
-    上半身: { x: breathe * 0.012, y: 0, z: sway * 0.018 },
+    上半身: {
+      x: breathe * 0.012 + patUpper.x,
+      y: patUpper.y,
+      z: sway * 0.018 + patUpper.z,
+    },
     上半身2: { x: 0, y: 0, z: sway * 0.012 },
     首: {
-      x: state.lookY * 0.08 + (cheekFrame?.headPose?.neck?.x || 0),
-      y: swaySlow * 0.07 + state.lookX * 0.12 + (cheekFrame?.headPose?.neck?.y || 0),
-      z: cheekFrame?.headPose?.neck?.z || 0,
+      x: state.lookY * 0.08 + (cheekFrame?.headPose?.neck?.x || 0) + patNeck.x + emoNeck.x * emotionWeight,
+      y: swaySlow * 0.07 + state.lookX * 0.12 + (cheekFrame?.headPose?.neck?.y || 0) + patNeck.y + emoNeck.y * emotionWeight,
+      z: (cheekFrame?.headPose?.neck?.z || 0) + patNeck.z + emoNeck.z * emotionWeight,
     },
     頭: {
-      x: cheekFrame?.headPose?.head?.x || 0,
-      y: swaySlow * 0.05 + (cheekFrame?.headPose?.head?.y || 0),
-      z: cheekFrame?.headPose?.head?.z || 0,
+      x: (cheekFrame?.headPose?.head?.x || 0) + patHead.x + emoHead.x * emotionWeight,
+      y: swaySlow * 0.05 + (cheekFrame?.headPose?.head?.y || 0) + patHead.y + emoHead.y * emotionWeight,
+      z: (cheekFrame?.headPose?.head?.z || 0) + patHead.z + emoHead.z * emotionWeight,
     },
     // 眼骨微转（2026-11-15）：视线原来只走 morph（贴图层面），加上両目的小幅真实转动，
     // 眼神更"活"。符号是按"lookX>0=往她右(屏左)"推的：屏左 = 绕 Y 负角；lookY>0=往下=绕 X 正角。
@@ -1092,10 +1153,11 @@ function applyIdle(dt, t) {
   }
   applyCameraPose(dt);
 
-  // 眨眼与表情写入：若处于脸颊互动压制期，仅保留互动桥接眨眼值
+  // 眨眼与表情写入：若处于脸颊互动压制期，仅保留互动桥接眨眼值；摸头享受时轻闭眼
+  const patBlink = cheekFrame?.isActive ? 0 : (headpatFrame?.blink || 0);
   const blinkVal = cheekFrame?.suppressBlink
     ? (cheekFrame.blinkExtra || 0)
-    : Math.max(state.blink, cheekFrame?.blinkExtra || 0);
+    : Math.max(state.blink, cheekFrame?.blinkExtra || 0, patBlink);
   setMorph(M('まばたき'), blinkVal);
 
   // 姿势自带的"神态"（趴着：眼皮半垂）：平滑混入；眨眼时取两者里更大的那个
@@ -1110,7 +1172,7 @@ function applyIdle(dt, t) {
   }
 
   // 视线（2026-11-15 重写）：优先级
-  //   侧身倚靠按住 > 困（下沉） > 坐姿（镜头偏置 + 一半跟随鼠标） > 打字/悬停（看镜头）
+  //   侧身倚靠按住 > 困（下沉） > 坐姿（镜头偏置 + 一半跟随鼠标） > 摸头（温柔垂眸） > 打字/悬停（看镜头）
   //   > 跟随全局鼠标 > 随机游移。
   // ⚠️ 侧身倚靠时按住视线（要纯侧脸，一东张西望就会"转头看镜头"——用户要求）。
   const quietNow = postureTarget === 'lie' || postureTarget === 'lieL';
@@ -1130,6 +1192,10 @@ function applyIdle(dt, t) {
     state.lookTargetX = CAM_LOOK.x + (g ? g.x * 0.5 : 0);
     state.lookTargetY = CAM_LOOK.y + (g ? g.y * 0.5 : 0);
     state.lookNext = t + 1;
+  } else if (headpatFrame?.softGaze) {
+    state.lookTargetX = CAM_LOOK.x;
+    state.lookTargetY = CAM_LOOK.y + 0.14;
+    state.lookNext = t + 0.6;
   } else if (state.composerOpen || lastInteractive) {
     // 打字 / 光标悬停在她身上：看着你（镜头方向）
     state.lookTargetX = CAM_LOOK.x;
@@ -1177,18 +1243,58 @@ function applyIdle(dt, t) {
     mouthValue = 0;
   }
 
-  // 情绪表情（先给温和的笑，接上大脑后由情绪驱动）
+  // 情绪表情（综合回复情绪、摸头互动与基础笑意）
   const laughPhase = pmot.name === 'softLaugh' ? pmot.t / PMOTIONS.softLaugh.dur : 0;
   const handSmile = 0.68 * smoothstep(Math.min(1, laughPhase / 0.32))
     * smoothstep(Math.min(1, (1 - laughPhase) / 0.32));
-  const mood = state.surprise > 0 ? 0 : Math.max(state.smile, handSmile);
+  const combinedSurprise = cheekFrame?.isActive
+    ? 0
+    : Math.max(state.surprise, emotionFrame?.surprise || 0, headpatFrame?.surprise || 0);
+  const mood = combinedSurprise > 0.35
+    ? 0
+    : Math.max(state.smile, handSmile, emotionFrame?.smile || 0, headpatFrame?.smile || 0);
+  const combinedEyeSmile = combinedSurprise > 0.35
+    ? 0
+    : Math.max(mood * 0.75, emotionFrame?.eyeSmile || 0, headpatFrame?.eyeSmile || 0);
+  const combinedBlush = Math.max(mood * 0.35, emotionFrame?.blush || 0, headpatFrame?.blush || 0);
   const eyeSmileInstant = !!cheekProfile?.instantMorphs?.includes('eyeSmile');
   const activeMouthSpeaking = voicePlaying || speaking;
   setMorph(M('にこり'), cheekFrame?.isActive ? 0 : mood);
-  setMorph(M('笑い'), eyeSmileInstant ? (mood >= 0.75 ? 1 : 0) : mood * 0.75);
-  setMorph(M('照れ'), cheekFrame?.isActive ? 0 : mood * 0.35);
-  setMorph(M('びっくり'), state.surprise);
-  setMorph(M('笑い目'), cheekFrame?.isActive ? 0 : mood * 0.5);
+  setMorph(M('笑い'), cheekFrame?.isActive ? 0 : (eyeSmileInstant ? (combinedEyeSmile >= 0.75 ? 1 : 0) : combinedEyeSmile));
+  setMorph(M('照れ'), cheekFrame?.isActive ? 0 : combinedBlush);
+  setMorph(M('びっくり'), combinedSurprise);
+  setMorph(M('笑い目'), cheekFrame?.isActive ? 0 : Math.max(mood * 0.5, combinedEyeSmile * 0.65));
+
+  if (!cheekFrame?.isActive) {
+    const desiredExtras = {};
+    for (const [k, v] of Object.entries(emotionFrame?.extraMorphs || {})) {
+      desiredExtras[k] = Math.max(desiredExtras[k] || 0, v);
+    }
+    for (const [k, v] of Object.entries(headpatFrame?.extraMorphs || {})) {
+      desiredExtras[k] = Math.max(desiredExtras[k] || 0, v);
+    }
+    for (const oldName of emotionOwnedMorphs) {
+      if (!(oldName in desiredExtras)) {
+        if ((!activeMouthSpeaking || !SPEAKING_LIP_MORPHS.has(oldName)) && !cheekOwnedMorphs.has(oldName)) {
+          setMorph(oldName, 0);
+        }
+        emotionOwnedMorphs.delete(oldName);
+      }
+    }
+    for (const [pmxName, val] of Object.entries(desiredExtras)) {
+      if (managedSymMorphs.has(pmxName)) continue;
+      if (activeMouthSpeaking && SPEAKING_LIP_MORPHS.has(pmxName)) continue;
+      setMorph(pmxName, val);
+      emotionOwnedMorphs.add(pmxName);
+    }
+  } else if (emotionOwnedMorphs.size > 0) {
+    for (const oldName of emotionOwnedMorphs) {
+      if ((!activeMouthSpeaking || !SPEAKING_LIP_MORPHS.has(oldName)) && !cheekOwnedMorphs.has(oldName)) {
+        setMorph(oldName, 0);
+      }
+    }
+    emotionOwnedMorphs.clear();
+  }
 
   if (cheekFrame?.isActive) {
     const nextMorphs = cheekFrame.pmxMorphs || {};
@@ -1292,17 +1398,129 @@ async function feedHer(kind, fromX, fromY) {
   sendText(`（投喂）主人喂你吃了${food.name}`, `你：（投喂）${food.name}${suffix}`);
 }
 
-const REACTIONS = [
-  '干嘛呀，戳我一下。',
-  '唔…又戳我。',
-  '在的，怎么啦？',
-  '你手上那点活干完了没？',
-  '别闹，我先看着你。',
-];
+function projectBodyLandmarks() {
+  if (!mesh || !bones['頭'] || !bones['首']) return null;
+  const headPos = new THREE.Vector3();
+  const neckPos = new THREE.Vector3();
+  bones['頭'].getWorldPosition(headPos);
+  bones['首'].getWorldPosition(neckPos);
+  const headSpan = Math.max(0.7, headPos.y - neckPos.y);
+  const crownPos = headPos.clone().add(new THREE.Vector3(0, headSpan * 1.95, 0));
 
-function onPoke() {
-  state.surprise = 0.9;
-  if (Math.random() < 0.55) say(REACTIONS[Math.floor(Math.random() * REACTIONS.length)], 4);
+  const toScreen = (v) => {
+    const p = v.clone().project(camera);
+    return {
+      x: (p.x * 0.5 + 0.5) * window.innerWidth,
+      y: (-p.y * 0.5 + 0.5) * window.innerHeight,
+    };
+  };
+  const crownScr = toScreen(crownPos);
+  const headScr = toScreen(headPos);
+  const neckScr = toScreen(neckPos);
+  return {
+    crownY: crownScr.y,
+    headY: headScr.y,
+    neckY: neckScr.y,
+    centerX: headScr.x,
+  };
+}
+
+function spawnHeadpatSparkle(x, y) {
+  if (activeSparkleCount >= 6 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+  const glyphs = ['♡', '✦', '♪'];
+  const el = document.createElement('span');
+  el.className = 'pet-sparkle';
+  el.textContent = glyphs[Math.floor(Math.random() * glyphs.length)];
+  const jx = (Math.random() - 0.5) * 26;
+  const jy = (Math.random() - 0.5) * 14;
+  el.style.left = `${Math.round(x + jx)}px`;
+  el.style.top = `${Math.round(y + jy)}px`;
+  el.style.setProperty('--dx', `${Math.round((Math.random() - 0.5) * 28)}px`);
+  activeSparkleCount += 1;
+  document.body.appendChild(el);
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    activeSparkleCount = Math.max(0, activeSparkleCount - 1);
+    el.remove();
+  };
+  el.addEventListener('animationend', cleanup, { once: true });
+  setTimeout(cleanup, 1300);
+}
+
+function playHeadpatSoftSound(kind = 'pat') {
+  if (cheekSfx.isMuted()) return;
+  try {
+    const ctx = ensureAudio();
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    if (kind === 'satisfied') {
+      osc.frequency.setValueAtTime(587, now);
+      osc.frequency.exponentialRampToValueAtTime(784, now + 0.15);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.026, now + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.18);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.19);
+    } else {
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.exponentialRampToValueAtTime(660, now + 0.08);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.02, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.10);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.11);
+    }
+  } catch { /* 音频未就绪则静默跳过 */ }
+}
+
+function triggerReplyEmotion(text, speakingSec = 3) {
+  const res = replyEmotion.trigger(text, { now: performance.now(), speakingSec });
+  if (
+    res.motion &&
+    cheekMode === 'off' &&
+    !lastCheekFrame?.isActive &&
+    !lastHeadpatFrame?.petting &&
+    !motionPlaying &&
+    behavior.mode !== 'walking' &&
+    !feed.active
+  ) {
+    playProcedural(res.motion, false);
+  }
+  return res;
+}
+
+function speakDailyLine(kind, durationSec = 3.6) {
+  const line = pickRoleReactionLine(formKey, kind, Math.random, lastDailyLine);
+  lastDailyLine = line;
+  say(line, durationSec);
+  return line;
+}
+
+function onPoke(region = 'body', pt = null) {
+  if (region === 'crown') {
+    const tap = headpatEngine.tapCrown({ now: performance.now() });
+    const lm = projectBodyLandmarks();
+    const sx = pt?.x ?? lm?.centerX ?? window.innerWidth * 0.5;
+    const sy = pt?.y ?? (lm ? (lm.crownY + lm.headY) * 0.5 : window.innerHeight * 0.22);
+    if (tap.emitSparkle) spawnHeadpatSparkle(sx, sy - 10);
+    playHeadpatSoftSound('pat');
+    if (tap.shouldSpeak) speakDailyLine('tap_crown', 3.4);
+    return;
+  }
+  if (region === 'face') {
+    state.surprise = 0.45;
+    if (Math.random() < 0.65) speakDailyLine('tap_face', 3.6);
+    return;
+  }
+  state.surprise = 0.75;
+  if (Math.random() < 0.55) speakDailyLine('tap_body', 3.8);
 }
 
 // ── 接入她的大脑 ───────────────────────────────────────────────────
@@ -1310,21 +1528,113 @@ const composer = document.getElementById('composer');
 const input = document.getElementById('input');
 const sendBtn = document.getElementById('sendBtn');
 const micBtn = document.getElementById('micBtn');
+const closeComposerBtn = document.getElementById('closeComposerBtn');
+const chatDrawer = document.getElementById('chatDrawer');
+const chatList = document.getElementById('chatList');
+const chatHistoryBtn = document.getElementById('chatHistoryBtn');
+const chatHistoryBadge = document.getElementById('chatHistoryBadge');
+const chatClearBtn = document.getElementById('chatClearBtn');
+const chatDrawerCloseBtn = document.getElementById('chatDrawerCloseBtn');
+const chatStore = createChatStore({
+  storage: (() => { try { return window.localStorage; } catch { return null; } })(),
+  storageKey: `denia.chatHistory.${PET_ID}`,
+});
 let lastSeenTs = 0;
 let polling = false;
+
+function autoResizeInput() {
+  if (!input) return;
+  input.style.height = 'auto';
+  input.style.height = `${Math.min(84, Math.max(22, input.scrollHeight))}px`;
+}
+
+function updateHistoryBadge(count) {
+  if (!chatHistoryBadge) return;
+  chatHistoryBadge.textContent = String(count);
+  chatHistoryBadge.hidden = count <= 0;
+}
+
+function renderChatDrawer() {
+  const items = chatStore.getItems();
+  updateHistoryBadge(items.length);
+  if (!chatList) return;
+  chatList.replaceChildren();
+  if (!items.length && !sending) {
+    const empty = document.createElement('div');
+    empty.className = 'chat-empty';
+    empty.textContent = `还没有对话记录，和${currentRoleName}聊两句吧～`;
+    chatList.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = `chat-msg ${item.role}`;
+    row.textContent = item.text;
+    if (item.role === 'error' && item.retryText) {
+      row.classList.add('retryable');
+      row.title = '点击重发这条消息';
+      const tip = document.createElement('span');
+      tip.className = 'chat-retry-tip';
+      tip.textContent = '点击重发';
+      row.appendChild(tip);
+      row.addEventListener('click', () => {
+        if (!sending) sendText(item.retryText);
+      });
+    }
+    chatList.appendChild(row);
+  }
+  if (sending) {
+    const thinking = document.createElement('div');
+    thinking.className = 'chat-thinking';
+    thinking.setAttribute('aria-label', `${currentRoleName}正在想`);
+    thinking.append(document.createElement('i'), document.createElement('i'), document.createElement('i'));
+    chatList.appendChild(thinking);
+  }
+  if (chatDrawer && !chatDrawer.hidden) {
+    chatList.scrollTop = chatList.scrollHeight;
+  }
+}
+
+function toggleChatDrawer(force) {
+  if (!chatDrawer) return false;
+  const open = typeof force === 'boolean' ? force : chatDrawer.hidden;
+  chatDrawer.hidden = !open;
+  chatHistoryBtn?.classList.toggle('active', open);
+  chatHistoryBtn?.setAttribute('aria-expanded', String(open));
+  if (open) renderChatDrawer();
+  if (typeof invalidateHitTest === 'function') invalidateHitTest();
+  return open;
+}
+
+function applyRoleUiTheme(key = formKey) {
+  const meta = applyRoleCssVars(key);
+  updateSendButton();
+  renderChatDrawer();
+  return meta;
+}
 
 function openComposer() {
   state.composerOpen = true;
   document.body.classList.add('chat');
-  window.pet?.setInteractive(true);
+  hoverCtl?.force(false);
+  sizeCtlShow?.(false);
+  autoResizeInput();
+  renderChatDrawer();
+  invalidateHitTest?.();
   input.focus();
 }
 
 function closeComposer() {
   state.composerOpen = false;
   document.body.classList.remove('chat');
+  if (chatDrawer) {
+    chatDrawer.hidden = true;
+    chatHistoryBtn?.classList.remove('active');
+    chatHistoryBtn?.setAttribute('aria-expanded', 'false');
+  }
   input.blur();
   lastInteractive = null;          // 让像素判定重新接管
+  invalidateHitTest?.();
   if (rec.active) stopListening();  // 收起输入条时别把录音丢在半路
 }
 
@@ -1492,7 +1802,7 @@ async function pumpSpeech() {
     recentlySpoken.set(item.key, performance.now());
     say(item.line, Math.min(20, 4 + item.line.length / 18));   // 气泡和声音同时起
     speakFor(item.line);
-    state.smile = 0.35;
+    triggerReplyEmotion(item.line, Math.min(12, Math.max(2.5, item.line.length * 0.13)));
     const ok = await playHerVoice(item.line);
     if (!ok) speech.playingKey = '';
   } finally {
@@ -1786,7 +2096,7 @@ function evalPmTrack(track, p) {
 
 const pmot = { name: null, t: 0 };
 /** 播一个程序化动作（与 VMD 互斥：VMD 优先）。busy 时返回 false 静默放弃。 */
-function playProcedural(name) {
+function playProcedural(name, announce = true) {
   const def = PMOTIONS[name];
   if (!def || !window.__ready) return false;
   if (motionPlaying || behavior.mode === 'walking') return false;
@@ -1794,7 +2104,7 @@ function playProcedural(name) {
   idleAct.kind = null;                        // 顶掉待机小动作
   pmot.name = name;
   pmot.t = 0;
-  say('（' + def.label + '）', 2);
+  if (announce) say('（' + def.label + '）', 2);
   return true;
 }
 function tickProcedural(dt) {
@@ -1818,10 +2128,14 @@ function sendText(text, displayText) {
   if (!msg) return;
   if (unifiedPending) {
     input.value = msg;
-    say('请先查回上一回合，再发送新消息。',5);
+    autoResizeInput();
+    say('请先查回上一回合，再发送新消息。', 5);
     return;
   }
   pendingSends.push(msg);
+  chatStore.append({ role: 'user', text: displayText || msg, raw: msg });
+  chatStore.recordSent(msg);
+  renderChatDrawer();
   say(displayText || ('你：' + msg), 2);
   updateSendButton();
   runSendQueue();
@@ -1831,6 +2145,8 @@ async function sendToHer() {
   const text = input.value.trim();
   if (!text) return;
   input.value = '';
+  autoResizeInput();
+  chatStore.resetRecall();
   sendText(text);
 }
 
@@ -1859,14 +2175,22 @@ function presentUnifiedReply(data) {
     unifiedSeen.add(data.turn_id);
     while (unifiedSeen.size > 128) unifiedSeen.delete(unifiedSeen.values().next().value);
     unifiedPending = false;
+    chatStore.append({ role: 'pet', text: data.reply });
+    renderChatDrawer();
     say(data.reply, Math.max(6, Math.min(30, data.reply.length / 5)));
+    speakFor(data.reply);
+    triggerReplyEmotion(data.reply, Math.min(12, Math.max(2.5, data.reply.length * 0.13)));
   } else if (data?.duplicate) {
     unifiedPending = false;
     say('这一回合已经显示过了。', 3);
   } else {
     unifiedPending = data?.pending === true;
-    say(data?.error || '当前没有可查回的回合。', 6);
+    const errText = data?.error || '当前没有可查回的回合。';
+    chatStore.append({ role: 'error', text: errText });
+    renderChatDrawer();
+    say(errText, 6);
   }
+  updateSendButton();
 }
 unifiedResumeBtn?.addEventListener('click', async () => {
   if (sending) return;
@@ -1881,13 +2205,18 @@ Promise.all([window.pet?.backendState?.(), window.pet?.companionState?.()]).then
   if (bs?.backend === 'unified' && unifiedResumeBtn) {
     unifiedResumeBtn.hidden = false;
     unifiedPending = !!cs?.pendingRequestId;
+    updateSendButton();
   }
 }).catch(() => {});
 
 function updateSendButton() {
   sendBtn.disabled = sending;
-  if (unifiedResumeBtn) unifiedResumeBtn.disabled = sending;
-  input.placeholder = sending ? '她正在想…' : '跟娅娅说点什么…（Enter 发送，Esc 收起）';
+  if (unifiedResumeBtn) {
+    unifiedResumeBtn.disabled = sending;
+    unifiedResumeBtn.classList.toggle('pending', unifiedPending);
+  }
+  input.placeholder = sending ? `${currentRoleName}正在想…` : `和${currentRoleName}说点什么…`;
+  if (chatDrawer && !chatDrawer.hidden) renderChatDrawer();
 }
 
 async function runSendQueue() {
@@ -1905,6 +2234,8 @@ async function runSendQueue() {
         .filter((m) => !!(m.self ?? m.isSelf))
         .reduce((m, r) => Math.max(m, Number(r.ts ?? r.time) || 0), 0);
       if (reply) {
+        chatStore.append({ role: 'pet', text: reply });
+        renderChatDrawer();
         enqueueSpeech(reply, newestSelf);        // 念一遍，并记住"这批已经说过"
       } else {
         say('（她这次没接话）', 3);
@@ -1913,10 +2244,16 @@ async function runSendQueue() {
       lastSeenTs = newest;
       if (newestSelf) speech.spokenTs = Math.max(speech.spokenTs, newestSelf);
     } else {
-      say('接不上她：' + (data?.error || '未知错误'), 6);
+      const errText = '接不上她：' + (data?.error || '未知错误');
+      chatStore.append({ role: 'error', text: errText, retryText: text });
+      renderChatDrawer();
+      say(errText, 6);
     }
   } catch (err) {
-    say('接不上她：' + (err?.message || err), 6);
+    const errText = '接不上她：' + (err?.message || err);
+    chatStore.append({ role: 'error', text: errText, retryText: text });
+    renderChatDrawer();
+    say(errText, 6);
   } finally {
     sending = false;
     updateSendButton();
@@ -1943,7 +2280,11 @@ async function pollHerMessages() {
         if (fresh.length) {
           lastSeenTs = newest;
           // 逐条排队：一条念完再念下一条，不会叠在一起
-          for (const m of fresh) enqueueSpeech(m.text, m.ts);
+          for (const m of fresh) {
+            chatStore.append({ role: 'pet', text: m.text, ts: m.ts });
+            enqueueSpeech(m.text, m.ts);
+          }
+          renderChatDrawer();
         } else if (newest > lastSeenTs) {
           lastSeenTs = newest;
         }
@@ -1955,10 +2296,51 @@ async function pollHerMessages() {
 }
 
 sendBtn.addEventListener('click', sendToHer);
-input.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { e.preventDefault(); sendToHer(); }
-  if (e.key === 'Escape') { e.preventDefault(); closeComposer(); }
+closeComposerBtn?.addEventListener('click', closeComposer);
+chatHistoryBtn?.addEventListener('click', () => toggleChatDrawer());
+chatDrawerCloseBtn?.addEventListener('click', () => toggleChatDrawer(false));
+chatClearBtn?.addEventListener('click', () => {
+  chatStore.clear();
+  renderChatDrawer();
 });
+input.addEventListener('input', () => {
+  autoResizeInput();
+  chatStore.resetRecall();
+});
+input.addEventListener('keydown', (e) => {
+  const action = classifyComposerKeydown({
+    key: e.key,
+    shiftKey: e.shiftKey,
+    isComposing: e.isComposing,
+    keyCode: e.keyCode,
+    value: input.value,
+    selectionStart: input.selectionStart ?? 0,
+    selectionEnd: input.selectionEnd ?? 0,
+  });
+  if (action === 'ignore') return;
+  if (action === 'send') { e.preventDefault(); sendToHer(); return; }
+  if (action === 'close') { e.preventDefault(); closeComposer(); return; }
+  if (action === 'history-prev') {
+    const prev = chatStore.recallPrev(input.value);
+    if (prev !== null) {
+      e.preventDefault();
+      input.value = prev;
+      autoResizeInput();
+      input.setSelectionRange(prev.length, prev.length);
+    }
+    return;
+  }
+  if (action === 'history-next') {
+    const next = chatStore.recallNext();
+    if (next !== null) {
+      e.preventDefault();
+      input.value = next;
+      autoResizeInput();
+      input.setSelectionRange(next.length, next.length);
+    }
+  }
+});
+applyRoleUiTheme(formKey);
 
 // ── 她的"耳朵"：按住 🎤 说话（2026-10-11 语音对讲）──────────────────
 // 录音（webm/opus）→ 重采样成 16k 单声道 WAV → 主进程 whisper.cpp 转写 → 进现有发送队列
@@ -2197,7 +2579,7 @@ if (micBtn) {
 const sizeCtl = document.getElementById('sizeCtl');
 const sizeRange = document.getElementById('sizeRange');
 let sizePointer = null;
-let sizeDragGeneration = 0;
+
 let sizeRequest = 0;
 async function syncSizeRange() {
   const request = ++sizeRequest;
@@ -2240,10 +2622,7 @@ sizeRange.addEventListener('pointerdown', e => {
     width: bounds.width, height: bounds.height, start: screenLeft + track.left + 8,
     travel: Math.max(1, track.width - 16), min: Number(sizeRange.min), max: Number(sizeRange.max) };
   sizePointer = e.pointerId;
-  sizeDragGeneration++;
-  behavior.mode = 'idle';
-  behavior.pendingDecision = null;
-  behavior.timer = Math.max(behavior.timer, 5);
+  cancelFreeActivity();
   sizeRange.setPointerCapture(e.pointerId);
   window.pet?.sizing?.(true);
   sizeAtPointer(e);
@@ -2274,7 +2653,7 @@ window.addEventListener('resize', () => {
 function toggleLock() {
   posLocked = !posLocked;
   try { localStorage.setItem('posLocked', posLocked ? '1' : '0'); } catch { /* 忽略 */ }
-  if (posLocked) window.pet?.walkStop?.();
+  if (posLocked) cancelFreeActivity();
   reportUiState();
   say(posLocked ? '（位置锁上了——放心，戳我不动窝）' : '（解锁啦，可以拖我了）', 4);
 }
@@ -2323,9 +2702,10 @@ function changeCheekMode(mode) {
   }
   const cheekAvailable = Boolean(cheekProfile && cheekGesture);
   cheekMode = cheekAvailable ? mode : 'off';
-  if (cheekMode !== 'off' && behavior.mode === 'walking') {
-    behavior.mode = 'idle';
-    window.pet?.walkStop?.();
+  if (cheekMode !== 'off') {
+    cancelFreeActivity();
+    cancelHeadpat();
+    replyEmotion.clear();
   }
   reportUiState();
   if (mode !== 'off') say(cheekAvailable ? '点住脸颊试试～  Esc 退出' : '这套造型还没有适配脸颊互动。', 3);
@@ -2378,12 +2758,21 @@ function updateBeat() {
 window.addEventListener('keydown', e => {
   if (beatGame && !state.composerOpen && e.code === 'Space') { e.preventDefault(); if (!e.repeat) beatTap(); }
   if (e.key === 'Escape' && cheekMode !== 'off') changeCheekMode('off');
+  if (e.key === 'Escape' && state.composerOpen) { e.preventDefault(); closeComposer(); }
 });
 let pointerDownAt = null;
 let dragging = false;
 
+function cancelHeadpat(opts) {
+  if (headpatPointer !== null && canvas.hasPointerCapture(headpatPointer)) {
+    canvas.releasePointerCapture(headpatPointer);
+  }
+  headpatPointer = null;
+  headpatEngine.cancel(opts);
+}
+
 canvas.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || cheekPointer !== null) return;
+  if (e.button !== 0 || cheekPointer !== null || headpatPointer !== null) return;
   idleSeconds = 0;
   if (drowsy.on) exitDrowsy(false);
   if (cheekMode !== 'off') {
@@ -2406,8 +2795,15 @@ canvas.addEventListener('pointerdown', (e) => {
       return;
     }
   }
-  pointerDownAt = { x: e.clientX, y: e.clientY };
+  cancelFreeActivity();
+  const region = cheekMode === 'off'
+    ? classifyBodyRegion({ x: e.clientX, y: e.clientY }, projectBodyLandmarks())
+    : 'body';
+  pointerDownAt = { x: e.clientX, y: e.clientY, region, pointerId: e.pointerId };
   dragging = false;
+  if (cheekMode === 'off' && region === 'crown') {
+    headpatEngine.press({ x: e.clientX, y: e.clientY, region, posLocked, now: performance.now() });
+  }
 });
 canvas.addEventListener('pointermove', (e) => {
   if (cheekPointer === e.pointerId) {
@@ -2423,7 +2819,23 @@ canvas.addEventListener('pointermove', (e) => {
     }
     return;
   }
+  if (headpatPointer === e.pointerId) {
+    const hp = headpatEngine.move({ x: e.clientX, y: e.clientY, now: performance.now() });
+    if (hp.emitSparkle) spawnHeadpatSparkle(e.clientX, e.clientY - 12);
+    return;
+  }
   if (!pointerDownAt) return;
+  if (pointerDownAt.region === 'crown' && cheekMode === 'off' && !dragging) {
+    const hp = headpatEngine.move({ x: e.clientX, y: e.clientY, now: performance.now() });
+    if (hp.mode === 'petting') {
+      headpatPointer = e.pointerId;
+      try { canvas.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+      playHeadpatSoftSound('pat');
+      if (hp.emitSparkle) spawnHeadpatSparkle(e.clientX, e.clientY - 12);
+      return;
+    }
+    if (hp.mode === 'armed') return;
+  }
   if (posLocked) return;                 // 锁定位置：拖不动（2026-10-11 用户点单）
   if (!dragging && Math.hypot(e.clientX - pointerDownAt.x, e.clientY - pointerDownAt.y) > 6) {
     dragging = true;
@@ -2432,16 +2844,31 @@ canvas.addEventListener('pointermove', (e) => {
 });
 canvas.addEventListener('pointerup', (e) => {
   if (cheekPointer === e.pointerId) { releaseCheek(); return; }
+  if (headpatPointer === e.pointerId) {
+    if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+    const rel = headpatEngine.release({ now: performance.now() });
+    headpatPointer = null;
+    pointerDownAt = null;
+    dragging = false;
+    if (rel.satisfied) {
+      spawnHeadpatSparkle(e.clientX, e.clientY - 16);
+      playHeadpatSoftSound('satisfied');
+    }
+    if (rel.shouldSpeak) speakDailyLine('headpat', 3.6);
+    return;
+  }
   if (dragging) {
     window.pet?.dragEnd();
   } else if (pointerDownAt && cheekMode === 'off') {
+    headpatEngine.release({ now: performance.now() });
     const now = performance.now();
     if (now - (onPoke.lastClick || 0) < 350) {
       onPoke.lastClick = 0;
+      cancelHeadpat();
       openComposer();
     } else {
       onPoke.lastClick = now;
-      onPoke();
+      onPoke(pointerDownAt.region, pointerDownAt);
     }
   }
   pointerDownAt = null;
@@ -2449,6 +2876,7 @@ canvas.addEventListener('pointerup', (e) => {
 });
 canvas.addEventListener('lostpointercapture', (e) => {
   if (cheekPointer === e.pointerId) cancelCheek('lostpointercapture');
+  if (headpatPointer === e.pointerId) cancelHeadpat();
 });
 // ⚠️ 兜底：鼠标在她窗口外面松开 / 指针被系统取消 / 窗口失焦时，画布收不到 pointerup，
 //    主进程会一直以为"还在拖拽"，于是每 16ms 按旧偏移钉住窗口 —— 实测能把她钉到屏幕外面
@@ -2458,6 +2886,16 @@ const endDragSafely = (e) => {
     if (e.type === 'pointerup' && cheekPointer !== null) releaseCheek();
     else if (e.type !== 'pointerup' && (cheekPointer !== null || cheekEngine.hasPendingState() || lastCheekFrame?.isActive)) {
       cancelCheek(e.type || 'blur');
+    }
+  }
+  if (e.pointerId === undefined || e.pointerId === headpatPointer) {
+    if (e.type === 'pointerup' && headpatPointer !== null) {
+      const rel = headpatEngine.release({ now: performance.now() });
+      headpatPointer = null;
+      if (rel.satisfied) playHeadpatSoftSound('satisfied');
+      if (rel.shouldSpeak) speakDailyLine('headpat', 3.6);
+    } else if (e.type !== 'pointerup' && headpatPointer !== null) {
+      cancelHeadpat();
     }
   }
   pointerDownAt = null;
@@ -2524,55 +2962,156 @@ function reportHitRect() {
     || Math.abs(rect.w - lastRect.w) > 2 || Math.abs(rect.h - lastRect.h) > 2;
   if (changed) {
     lastRect = rect;
-    const box = sizeCtl.getBoundingClientRect();
-    window.pet?.hitRect({ ...rect, control: { x: box.x, y: box.y, w: box.width, h: box.height } });
+    let control = null;
+    if (sizeCtl.classList.contains('show')) {
+      const box = sizeCtl.getBoundingClientRect();
+      control = { x: box.x, y: box.y, w: box.width, h: box.height };
+    }
+    window.pet?.hitRect({ ...rect, control });
     window.__hitRect = rect;
   }
   reportStateSyncHitRect();
 }
 
-// 像素级命中判定：只有鼠标真的压在她身上时才接管鼠标，
-// 否则窗口保持穿透（可以点到底下的桌面/浏览器）
+// 像素级命中判定：在 render() 之后采集 WebGL 绘制缓冲，只对人物可见像素及可见 UI 接管鼠标，
+// 透明空白保持穿透（不会再被包围盒或隐藏控件误挡桌面点击）。
+const hitDrawSize = new THREE.Vector2();
+const hitPixelBuf = new Uint8Array(36);
+const hoverCtl = createHoverControlController({ hideDelayMs: 260 });
+let hoverHideTimer = null;
 let cursorPos = null;
+let cursorInWindow = false;
 let lastInteractive = null;
+let lastCaptureLock = null;
+let lastPixelSample = { x: NaN, y: NaN, at: 0, alpha: 0 };
+let lastHitResult = null;
+
+function invalidateHitTest() {
+  lastPixelSample.at = 0;
+  lastPixelSample.x = NaN;
+  lastPixelSample.y = NaN;
+}
+
 window.addEventListener('mousemove', (e) => {
   cursorPos = { x: e.clientX, y: e.clientY };
+  cursorInWindow = true;
+});
+window.addEventListener('mouseleave', () => {
+  cursorPos = null;
+  cursorInWindow = false;
+  invalidateHitTest();
+});
+window.pet?.onCursor?.((pos) => {
+  if (!pos) {
+    cursorPos = null;
+    cursorInWindow = false;
+    invalidateHitTest();
+  } else {
+    cursorPos = { x: pos.x, y: pos.y };
+    cursorInWindow = true;
+  }
 });
 
-function updateInteractive() {
-  if (!cursorPos) return;
-  if (state.composerOpen || cheekPointer !== null) {                       // 打字时窗口必须接管鼠标
-    if (lastInteractive !== true) {
-      lastInteractive = true;
-      window.pet?.setInteractive(true);
+function toDomRect(el) {
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  if (!r || r.width <= 0 || r.height <= 0) return null;
+  return { x: r.left, y: r.top, w: r.width, h: r.height };
+}
+
+function collectVisibleDomRects() {
+  const rects = [];
+  if (state.composerOpen) {
+    const compRect = toDomRect(composer);
+    if (compRect) rects.push({ kind: 'composer', rect: compRect });
+    if (chatDrawer && !chatDrawer.hidden) {
+      const drawerRect = toDomRect(chatDrawer);
+      if (drawerRect) rects.push({ kind: 'chatDrawer', rect: drawerRect });
     }
-    return;
   }
-  const r = lastRect;
+  if (sizeCtl.classList.contains('show')) {
+    const sizeRect = toDomRect(sizeCtl);
+    if (sizeRect) rects.push({ kind: 'sizeCtl', rect: sizeRect });
+  }
   const panelRect = stateSyncPanel.getHitRect?.();
-  const insidePanel = panelRect
-    && cursorPos.x >= panelRect.x && cursorPos.x <= panelRect.x + panelRect.w
-    && cursorPos.y >= panelRect.y && cursorPos.y <= panelRect.y + panelRect.h;
-  let interactive = !!insidePanel || sizePointer !== null || sizeCtl.contains(document.elementFromPoint(cursorPos.x, cursorPos.y));
-  if (!interactive && mesh && r && cursorPos.x >= r.x && cursorPos.x <= r.x + r.w
-      && cursorPos.y >= r.y && cursorPos.y <= r.y + r.h) {
-    const gl = renderer.getContext();
-    const dpr = renderer.getPixelRatio();
-    const px = Math.floor(cursorPos.x * dpr);
-    const py = Math.floor((window.innerHeight - cursorPos.y) * dpr);
-    const buf = new Uint8Array(4);
-    try {
-      gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
-      interactive = buf[3] > 32;      // 有像素的地方才算"她"
-    } catch {
-      interactive = true;
-    }
+  if (panelRect && panelRect.w > 0 && panelRect.h > 0) {
+    rects.push({ kind: 'stateSyncPanel', rect: panelRect });
   }
-  if (interactive !== lastInteractive) {
-    lastInteractive = interactive;
-    window.pet?.setInteractive(interactive);
-    window.__interactive = interactive;
+  return rects;
+}
+
+function sampleCanvasAlphaAt(pt, force = false) {
+  if (!mesh || !pt) return 0;
+  const now = performance.now();
+  if (!force && pt.x === lastPixelSample.x && pt.y === lastPixelSample.y && (now - lastPixelSample.at) < 80) {
+    return lastPixelSample.alpha;
   }
+  renderer.getDrawingBufferSize(hitDrawSize);
+  const box = cssToFramebufferSampleBox({
+    x: pt.x,
+    y: pt.y,
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+    bufferWidth: hitDrawSize.x,
+    bufferHeight: hitDrawSize.y,
+    radius: 1,
+  });
+  if (!box) {
+    lastPixelSample = { x: pt.x, y: pt.y, at: now, alpha: 0 };
+    return 0;
+  }
+  const gl = renderer.getContext();
+  let alpha = 0;
+  try {
+    gl.readPixels(box.x, box.y, box.width, box.height, gl.RGBA, gl.UNSIGNED_BYTE, hitPixelBuf);
+    alpha = maxAlphaInBuffer(hitPixelBuf, box.width * box.height);
+  } catch {
+    alpha = 0;
+  }
+  lastPixelSample = { x: pt.x, y: pt.y, at: now, alpha };
+  return alpha;
+}
+
+function applyHoverControlState(res, now) {
+  const hv = hoverCtl.update({
+    hitPet: res.hitPet,
+    hitControl: res.hitControl,
+    inWindow: cursorInWindow,
+    sizing: sizePointer !== null,
+    composerOpen: state.composerOpen,
+    now,
+  });
+  if (hv.visible !== sizeCtl.classList.contains('show')) {
+    sizeCtlShow(hv.visible);
+  }
+  if (hoverHideTimer) {
+    clearTimeout(hoverHideTimer);
+    hoverHideTimer = null;
+  }
+  if (hv.scheduleInMs > 0) {
+    hoverHideTimer = setTimeout(() => {
+      hoverHideTimer = null;
+      if (lastHitResult) applyHoverControlState(lastHitResult, performance.now());
+    }, hv.scheduleInMs + 8);
+  }
+}
+
+function updateInteractive() {
+  const captureLock = cheekPointer !== null || headpatPointer !== null || sizePointer !== null || rec.active;
+  const res = evaluateHitTest({
+    cursor: cursorInWindow ? cursorPos : null,
+    captureLock,
+    domRects: collectVisibleDomRects(),
+    sampleAlpha: (pt) => sampleCanvasAlphaAt(pt),
+  });
+  lastHitResult = res;
+  if (res.interactive !== lastInteractive || res.lock !== lastCaptureLock) {
+    lastInteractive = res.interactive;
+    lastCaptureLock = res.lock;
+    window.pet?.setInteractive({ interactive: res.interactive, lock: res.lock });
+    window.__interactive = res.interactive;
+  }
+  applyHoverControlState(res, performance.now());
 }
 
 // ── 椅子（2026-10-10 用户点单：坐着的时候给她一把椅子）──────────────
@@ -2691,7 +3230,6 @@ function tick() {
     // 2026-10-25：0.12s → 0.25s。命中矩形只在"她在窗口内移动"时变化（走路/换姿势），
     // 0.25s 的陈旧度对悬停判定无感；渲染层→主进程的常驻 IPC 频次减半。
     if (hitTimer > 0.25) { hitTimer = 0; reportHitRect(); }
-    updateInteractive();
     syncSitTall();              // 坐姿加高/还原窗口（2026-10-11）
   }
   if (state.bubbleUntil && performance.now() / 1000 > state.bubbleUntil) {
@@ -2708,6 +3246,7 @@ function tick() {
   }
   if (OUTLINE_ON) outlineEffect.render(scene, camera);   // 正常渲染 + 描边 pass（背面外扩）
   else renderer.render(scene, camera);
+  if (mesh) updateInteractive();
   cheekGesture?.restore();
   requestAnimationFrame(tick);
 }
@@ -2832,6 +3371,8 @@ function installModel(next, loaded) {
       disposeModel(mesh);
     }
     formKey = next;
+    applyRoleUiTheme(next);
+    invalidateHitTest();
     const form = FORMS[next];
     updateModelLighting(next);
     mesh = loaded;
@@ -3035,6 +3576,9 @@ function installModel(next, loaded) {
     if (cheekProfile) cheekEngine.setProfile(cheekProfile);
     else cheekEngine.cancel('no-profile');
     void cheekSfx.setCharacter(cheekProfile?.id || 'default');
+    cancelHeadpat({ resetCooldowns: true });
+    replyEmotion.clear({ resetCooldown: true });
+    emotionOwnedMorphs.clear();
     morphs = { dict: mesh.morphTargetDictionary || {}, inf: mesh.morphTargetInfluences || [] };
     cheekGesture = cheekProfile ? createCheekGesture(mesh, camera, canvas, cheekProfile) : null;
     if (params.get('morph') !== 'dense') sparseMorphController = createSparseMorphController(mesh);
@@ -3148,8 +3692,6 @@ window.pet?.onCommand?.((cmd) => {
     say(m === 'hands' ? '（免提到手——已经开麦，直接说就行；再点 🎤 就关）' : '（按住说话模式：按着 🎤 说话）', 6);
   }
   if (cmd === 'lock:toggle') toggleLock();
-  if (cmd === 'cursor:over') sizeCtlShow(true);
-  if (cmd === 'cursor:out') sizeCtlShow(false);
   // 2026-10-11 用户点单：看屏幕接入（走现有 pet-chat；桥接会现拍全分辨率桌面挂给她）
   if (cmd === 'screen:look') { window.pet?.peek?.(); sendText('看看屏幕'); }
   if (cmd === 'screen:watch') startWatch(getWatchMode());
@@ -3167,7 +3709,7 @@ window.pet?.onCommand?.((cmd) => {
   if (cmd.startsWith('pmotion:')) playProcedural(cmd.slice(8));
   if (cmd === 'free:toggle') {
     behavior.free = !behavior.free;
-    if (!behavior.free) window.pet?.walkStop?.();
+    if (!behavior.free) cancelFreeActivity();
     behavior.timer = behavior.free ? 3 : Infinity;
     say(behavior.free ? '那我到处走走了～' : '那我待在这儿不动。', 3);
   }
@@ -3203,7 +3745,66 @@ window.__sendText = sendText;
 window.__voice = { start: () => startListening(), stop: () => stopListening(), handsOn: () => handsFreeStart(), handsOff: (q) => handsFreeStop(q), seg: () => hfStopSegment(), state: () => ({ on: hf.on, rec: !!hf.mr, speech: hf.speech, floor: Number((hf.floor || 0).toFixed(4)), level: Number((hf.level || 0).toFixed(4)) }) };
 window.__toggleLock = () => toggleLock();
 window.__setVoiceMode = (m) => { try { localStorage.setItem('voiceMode', m); } catch { /* 忽略 */ } reportUiState(); };
-window.__sizeCtlShow = (on) => sizeCtlShow(on);
+window.__sizeCtlShow = (on) => {
+  hoverCtl.force(on);
+  sizeCtlShow(on);
+};
+window.__hitTestDebug = {
+  probe(x, y) {
+    const pt = { x, y };
+    return evaluateHitTest({
+      cursor: pt,
+      captureLock: cheekPointer !== null || sizePointer !== null || rec.active,
+      domRects: collectVisibleDomRects(),
+      sampleAlpha: (p) => sampleCanvasAlphaAt(p, true),
+    });
+  },
+  setCursor(pos) {
+    if (!pos) {
+      cursorPos = null;
+      cursorInWindow = false;
+      invalidateHitTest();
+    } else {
+      cursorPos = { x: pos.x, y: pos.y };
+      cursorInWindow = true;
+    }
+    updateInteractive();
+    return lastHitResult;
+  },
+  getState() {
+    return {
+      cursorPos,
+      cursorInWindow,
+      interactive: lastInteractive,
+      lock: lastCaptureLock,
+      lastHitResult,
+      sizeCtlShown: sizeCtl.classList.contains('show'),
+      composerOpen: state.composerOpen,
+    };
+  },
+  invalidate: invalidateHitTest,
+};
+window.__composerDebug = {
+  open: openComposer,
+  close: closeComposer,
+  toggleDrawer: toggleChatDrawer,
+  getHistory: () => chatStore.getItems(),
+  getTheme: () => getRoleUiMeta(formKey, PET_ID),
+  clearHistory: () => {
+    chatStore.clear();
+    renderChatDrawer();
+  },
+};
+window.__lifeDebug = {
+  analyzeReply: analyzeReplyEmotion,
+  triggerReplyEmotion,
+  getEmotionState: () => ({ ...replyEmotion.getDebugState(), frame: lastReplyEmotionFrame }),
+  getHeadpatState: () => ({ ...headpatEngine.getDebugState(), pointer: headpatPointer, frame: lastHeadpatFrame }),
+  getLandmarks: projectBodyLandmarks,
+  classifyPoint: (x, y) => classifyBodyRegion({ x, y }, projectBodyLandmarks()),
+  tapRegion: (region = 'body') => onPoke(region),
+  getSparkleCount: () => activeSparkleCount,
+};
 window.__gesturesOn = GESTURES_ON;
 window.__chairVisible = () => chair.visible;
 window.__watchStart = (m) => startWatch(m);
@@ -4117,42 +4718,50 @@ const behavior = {
   armSwing: (Number(params.get('armswing') ?? 18) * Math.PI) / 180,   // 走路摆臂幅度（弧度）
   styleName: '悠闲',
   screen: null,
-  screenAt: 0,
+  generation: 0,
+  planning: false,
+  recentActions: [],
   walkEndsAt: 0,
   hoverSince: 0,
 };
 window.__behavior = behavior;
 
-async function refreshScreen(force = false) {
-  if (!window.pet?.getScreen) return behavior.screen;
-  if (!force && behavior.screen && performance.now() - behavior.screenAt < 15000) return behavior.screen;
-  try {
-    behavior.screen = await window.pet.getScreen();
-    behavior.screenAt = performance.now();
-  } catch { /* 拿不到就沿用上次的 */ }
-  return behavior.screen;
+function cancelFreeActivity() {
+  behavior.generation++;
+  if (behavior.mode === 'walking') window.pet?.walkStop?.();
+  behavior.mode = 'idle';
+  behavior.pendingDecision = null;
+  behavior.timer = Math.max(behavior.timer, 5);
 }
 
-function standY() {
-  const s = behavior.screen;
-  if (!s?.bounds) return null;
-  return s.workArea.y + s.workArea.height - s.bounds.height + 10;
+function freeActivityBlocked() {
+  return !behavior.free || !mesh || posLocked || sizePointer !== null || pointerDownAt ||
+    state.composerOpen || cheekMode !== 'off' || lastCheekFrame?.isActive || drowsy.on ||
+    motionPlaying || pmot.name || voicePlaying || feed.active || performance.now() / 1000 < state.speakingUntil;
 }
 
 async function startWalk() {
-  if (sizePointer !== null || !behavior.free || motionPlaying || posLocked || cheekMode !== 'off' || lastCheekFrame?.isActive) return;   // 锁定位置或脸颊互动期间不溜达
-  const generation = sizeDragGeneration;
-  const env = await (window.pet?.env ? window.pet.env() : refreshScreen(true));
-  if (generation !== sizeDragGeneration || !env?.bounds) return;
-  behavior.screen = { workArea: env.workArea, bounds: env.bounds };
-  behavior.screenAt = performance.now();
+  if (behavior.planning || freeActivityBlocked()) return;
+  behavior.planning = true;
+  const generation = behavior.generation;
+  behavior.timer = 6;
+  let env;
+  try {
+    env = await (window.pet?.env?.() ?? window.pet?.getScreen?.());
+  } catch { return; }
+  finally { behavior.planning = false; }
+  if (behavior.generation !== generation || freeActivityBlocked() || !env?.bounds || !env.workArea) return;
+  behavior.screen = env;
   const decision = decideDestination(env);
-  if (!decision) return;                    // 决定"先待着不动"
   behavior.lastDecision = decision;
   decisionLog.push({ t: new Date().toLocaleTimeString('zh-CN'), ...decision, fg: env.fg?.process || '' });
   if (decisionLog.length > 30) decisionLog.shift();
   if (decision.say) say(decision.say, 3.5);
 
+  if (decision.id === 'stay') {
+    finishActivity(decision);
+    return;
+  }
   if (postureTarget !== 'stand') {          // 先站起来再走
     setPosture('stand');
     behavior.timer = 1.6;
@@ -4165,11 +4774,6 @@ async function startWalk() {
 function walkToSpot(decision) {
   const s = behavior.screen;
   if (!s?.bounds) return;
-  // 坐姿的落点固定在屏幕右下角（用户点单：坐着就在右下角，别被别的窗口挡）——
-  // 这样她是"走到角落再坐下"，和手动点菜单的落点一致
-  if (decision.posture === 'sit') {
-    decision.x = Math.round(s.workArea.x + s.workArea.width - window.innerWidth - 20);
-  }
   // 走路也有预设：每次出门随机挑一种（步频和摆臂配套，速度按步频反推）
   const style = WALK_STYLES[Math.floor(Math.random() * WALK_STYLES.length)];
   behavior.cadence = style.cadence;
@@ -4185,11 +4789,11 @@ function walkToSpot(decision) {
   behavior.phase = 0;
   behavior.dir = targetX < curX ? -1 : 1;
   behavior.walkEndsAt = performance.now() + duration;
-  behavior.arrivePosture = decision.posture || 'stand';
+  behavior.arrival = decision;
   behavior.spotId = decision.id;
   // 朝向交给"平滑转身"处理（见 applyIdle 里的 yaw）：走路时侧身对着行进方向，
   // 站住时再转回正面。这里不再直接写死（原来写 0/π = 正对镜头平移 / 背对镜头，看着像螃蟹走）。
-  window.pet?.walkTo?.(targetX, standY() ?? decision.y, duration);
+  window.pet?.walkTo?.(targetX, decision.y, duration);
   behavior.screen = null;
   window.__behaviorLog = { dir: behavior.dir, dist: Math.round(dist), duration: Math.round(duration), spot: decision.id, why: decision.why };
 }
@@ -4235,8 +4839,8 @@ function pickSpots(env) {
   const out = [
     { id: 'corner-right', kind: 'corner', x: clamp(wa.x + wa.width - b.width - 24), y: standYv, label: '右下角' },
     { id: 'corner-left', kind: 'corner', x: clamp(wa.x + 24), y: standYv, label: '左下角' },
-    { id: 'edge-left', kind: 'edge', x: clamp(minX), y: standYv, label: '左边缘' },
-    { id: 'edge-right', kind: 'edge', x: clamp(maxX), y: standYv, label: '右边缘' },
+    { id: 'edge-left', kind: 'edge', x: clamp(minX + (maxX - minX) * 0.18), y: standYv, label: '左边缘' },
+    { id: 'edge-right', kind: 'edge', x: clamp(maxX - (maxX - minX) * 0.18), y: standYv, label: '右边缘' },
     { id: 'bottom-mid', kind: 'middle', x: clamp(wa.x + wa.width / 2 - b.width / 2), y: standYv, label: '底边中间' },
   ];
   if (env.mouse) {
@@ -4251,30 +4855,48 @@ function pickSpots(env) {
   return out;
 }
 
-/** 她自己的决定：返回 null 表示"这次不想动" */
+const ACTIVITY_POOLS = {
+  chat: ['listen', 'greeting', 'softLaugh', 'shy'],
+  work: ['think', 'listen', 'lean', 'pause'],
+  quiet: ['pause', 'lean', 'listen'],
+  leisure: ['greeting', 'think', 'softLaugh', 'shy', 'clap', 'lean'],
+};
+
+function chooseActivity(context, kind) {
+  const pool = context === 'quiet' ? ACTIVITY_POOLS.quiet
+    : kind === 'mouse' ? ACTIVITY_POOLS.chat : ACTIVITY_POOLS[context];
+  const fresh = pool.filter(action => !behavior.recentActions.includes(action));
+  const options = fresh.length ? fresh : pool;
+  return options[Math.floor(Math.random() * options.length)];
+}
+
+function finishActivity(decision) {
+  const action = decision.action;
+  behavior.timer = decision.dwell;
+  if (action === 'lean') setPosture('lean');
+  else if (action !== 'pause') playProcedural(action, false);
+  behavior.recentActions.push(action);
+  if (behavior.recentActions.length > 2) behavior.recentActions.shift();
+}
+
 function decideDestination(env) {
-  const wa = env.workArea;
   const fg = env.fg || {};
   const hour = new Date().getHours();
   const late = hour >= 23 || hour < 7;
-  const isGame = GAME_HINTS.test(String(fg.process || '')) || GAME_HINTS.test(String(fg.title || ''))
-    || (fg.w >= wa.width - 8 && fg.h >= wa.height - 8);       // 全屏 = 多半在玩/看片
-  const busyWork = !isGame && /code|devenv|pycharm|idea|word|excel|powerpnt|chrome|edge|notepad|obsidian|typora|zotero/i.test(String(fg.process || ''));
-  const chatting = !isGame && CHAT_HINTS.test(String(fg.process || ''));
-
-  // 她偶尔就是想待着不动（不是懒，是有主意）
-  if (Math.random() < (late ? 0.45 : 0.3) / pref.sociability) {
-    const comfortable = late || Math.random() < 0.35 * pref.restful;
-    return {
-      id: 'stay', x: env.bounds.x, y: env.bounds.y,
-      posture: comfortable ? (Math.random() < 0.55 ? 'sit' : 'lie') : 'stand',
-      why: comfortable ? '她懒得动，就地坐下' : '她想先待着',
-      say: Math.random() < 0.25 ? '我就在这儿。' : '',
-    };
-  }
+  const isGame = GAME_HINTS.test(fg.process || '');
+  const chatting = !isGame && (CHAT_HINTS.test(fg.process || '') || CHAT_HINTS.test(fg.title || ''));
+  const busyWork = !isGame && !chatting && /code|devenv|pycharm|idea|word|excel|powerpnt|chrome|edge|notepad|obsidian|typora|zotero/i.test(fg.process || '');
+  const context = isGame ? 'quiet' : chatting ? 'chat' : busyWork ? 'work' : late ? 'quiet' : 'leisure';
+  const dwell = context === 'quiet' ? 32 + Math.random() * 32 : 14 + Math.random() * 21;
+  const stay = () => ({
+    id: 'stay', x: env.bounds.x, y: env.bounds.y, context, dwell,
+    action: chooseActivity(context), why: '她想留在这里陪你',
+  });
+  if (Math.random() < (context === 'quiet' ? 0.7 : 0.43) / pref.sociability) return stay();
 
   const now = performance.now();
   let best = null;
+  let totalWeight = 0;
   for (const spot of pickSpots(env)) {
     let score = PERSONALITY[spot.kind] ?? 1;
     if (isGame) {
@@ -4301,16 +4923,15 @@ function decideDestination(env) {
       if (spot.kind === 'corner') score += 0.8;
       if (spot.kind === 'mouse') score -= 0.5;
     }
-    const last = visitCooldown.get(spot.id) || 0;
-    const sinceMin = (now - last) / 60000;
-    if (sinceMin < 3) score -= 1.5;                           // 刚去过的地方不想马上再去
-    const cur = env.bounds;
-    const dist = Math.abs(spot.x - cur.x);
-    if (dist < 120) score -= 1.2;                             // 已经在这儿了，没必要挪
-    score += Math.random() * 0.6;                             // 一点随性
-    if (!best || score > best.score) best = { ...spot, score };
+    const last = visitCooldown.get(spot.id);
+    if (last !== undefined && now - last < 180000) score -= 1.5;
+    if (Math.abs(spot.x - env.bounds.x) < 95) continue;
+    if (isGame && !['corner', 'edge'].includes(spot.kind)) continue;
+    const weight = Math.exp(score);
+    totalWeight += weight;
+    if (Math.random() * totalWeight < weight) best = spot;
   }
-  if (!best || best.id === 'stay') return null;
+  if (!best) return stay();
   visitCooldown.set(best.id, now);
 
   const sayPool = {
@@ -4320,14 +4941,6 @@ function decideDestination(env) {
     edge: ['我到边上待着。', '这儿安静。', '我挪挪位置。'],
     middle: ['我出来逛逛。', '换个地方站站。'],
   };
-  const postureFor = (kind) => {
-    const lazy = 0.35 * pref.restful;
-    if (isGame) return Math.random() < 0.6 ? 'lie' : 'sit';
-    if (late) return Math.random() < 0.5 ? 'sit' : 'lean';
-    if (kind === 'window') return Math.random() < 0.4 ? 'lean' : 'stand';
-    if (kind === 'corner') return Math.random() < lazy ? 'sit' : 'stand';
-    return 'stand';
-  };
   const why = isGame ? '你在忙，她躲角落'
     : chatting ? '你在说话，她凑过来看'
       : busyWork ? '你在干活，她凑过来陪'
@@ -4336,10 +4949,10 @@ function decideDestination(env) {
   const lines = sayPool[best.kind] || [''];
   return {
     id: best.id, x: best.x, y: best.y,
-    posture: postureFor(best.kind),
+    context, dwell, action: chooseActivity(context, best.kind),
     why,
     label: best.label,
-    say: Math.random() < 0.45 ? lines[Math.floor(Math.random() * lines.length)] : '',
+    say: context !== 'quiet' && Math.random() < 0.15 ? lines[Math.floor(Math.random() * lines.length)] : '',
   };
 }
 
@@ -4348,44 +4961,26 @@ window.__decisions = decisionLog;
 window.__decide = decideDestination;
 
 function tickBehavior(dt) {
-  if (sizePointer !== null || !behavior.free || !mesh || state.composerOpen) return;
-  if (cheekMode !== 'off' || lastCheekFrame?.isActive) return;
-  if (drowsy.on) return;                    // 困着就不乱走了（醒了再恢复溜达）
   if (behavior.mode === 'walking') {
     if (performance.now() >= behavior.walkEndsAt) {
       behavior.mode = 'idle';
-      behavior.timer = 10 + Math.random() * 22;
-      window.pet?.walkStop?.();
-      const want = behavior.arrivePosture || 'stand';
-      setPosture(want);
+      if (!freeActivityBlocked()) finishActivity(behavior.arrival);
+      else behavior.timer = 6;
       window.__behaviorLog = { mode: 'idle', posture: postureTarget };
     }
     return;
   }
+  if (freeActivityBlocked()) return;
+  behavior.timer -= dt;
+  if (behavior.timer > 0) return;
   if (behavior.pendingDecision && postureTarget === 'stand') {
     const d = behavior.pendingDecision;
     behavior.pendingDecision = null;
     walkToSpot(d);
     return;
   }
-  behavior.timer -= dt;
-  // 每隔几秒看一眼"你在干嘛"：情况变了（比如开始打游戏）她就早点做新决定
-  behavior.envTimer = (behavior.envTimer || 0) - dt;
-  if (behavior.envTimer <= 0) {
-    behavior.envTimer = 9;
-    window.pet?.env?.().then((env) => {
-      if (!env) return;
-      const fg = env.fg || {};
-      const wa = env.workArea || { width: 1920, height: 1040 };
-      const busyNow = GAME_HINTS.test(String(fg.process || '')) || GAME_HINTS.test(String(fg.title || ''))
-        || (fg.w >= wa.width - 8 && fg.h >= wa.height - 8);
-      if (behavior.lastBusy !== undefined && busyNow !== behavior.lastBusy) {
-        behavior.timer = Math.min(behavior.timer, 2.5);        // 你去玩了/回来了，她重新想一下
-      }
-      behavior.lastBusy = busyNow;
-    }).catch(() => {});
-  }
-  if (behavior.timer <= 0) startWalk();
+  behavior.pendingDecision = null;
+  startWalk();
 }
 
 
