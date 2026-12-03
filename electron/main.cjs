@@ -1609,6 +1609,7 @@ ipcMain.on('pet:window-offset', (_e, dy) => {
 // ── 屏幕信息 / 走位 ────────────────────────────────────────────────
 let walkTimer = null;
 
+ipcMain.handle('pet:cursor-point', () => screen.getCursorScreenPoint());
 ipcMain.handle('pet:get-screen', () => {
   const d = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
   return { workArea: d.workArea, bounds: win ? win.getBounds() : null, walking: !!walkTimer };
@@ -1640,10 +1641,7 @@ function readForeground() {
 ipcMain.handle('pet:env', async () => {
   const d = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
   const mouse = screen.getCursorScreenPoint();
-  // 2026-10-25：前台窗口缓存 3s → 15s。渲染层每 9s 来问一次 pet:env，原 3s TTL
-  // 等于每次都过期 → 每 9 秒新起一个 foreground.exe 子进程。"她在看什么"这种
-  // 环境感知 15 秒的陈旧度毫无影响；拿不到值（null）时仍然立即重试，不受影响。
-  if (!fgCache.value || Date.now() - fgCache.at > 15000) {
+  if (Date.now() - fgCache.at > 15000) {
     fgCache = { at: Date.now(), value: await readForeground() };
   }
   return {

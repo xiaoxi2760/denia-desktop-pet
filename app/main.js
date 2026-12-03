@@ -475,7 +475,7 @@ function mirrorPose(bones) {
   return out;
 }
 
-function setPosture(name) {
+function setPosture(name, atSitCorner = false) {
   let want = POSTURES[name] ? name : 'stand';
   // 选「困」= 手动进困；选了别的姿势 = 安静地醒过来（不惊醒；被戳 / 人回来才"一激灵"）
   if (want === 'drowsy') { enterDrowsy('manual'); return; }
@@ -510,7 +510,7 @@ function setPosture(name) {
   }
   // 「坐着」的专属落点：屏幕右下角（用户点单：坐姿直接放右下角，别被别的窗口挡）。
   // 手动点菜单、她自己决定坐，都从 setPosture('sit') 这条路进来，所以放这里最稳。
-  if (want === 'sit' && postureTarget !== 'sit' && params.get('sitcorner') !== '0') {
+  if (want === 'sit' && !atSitCorner && postureTarget !== 'sit' && params.get('sitcorner') !== '0') {
     goSitCorner(700);
   }
   postureTarget = want;
@@ -694,18 +694,16 @@ const state = {
 };
 
 // ── 眼神（2026-11-15）：全局鼠标跟随 ─────────────────────────────────
-// 原来视线只有"随机游移 + 坐姿看镜头"，从不看你的光标。现在：5Hz 轮询 pet:env
-// （screen.getCursorScreenPoint()；fg 进程信息已缓存 15s，这条 IPC 本身很便宜），
-// 数据新鲜（<1.5s）时把光标换算成"以她头部为原点的方向"驱动视线，各姿势按权重混合。
+// 眼神只读取光标位置，前台窗口信息留给自由活动做决定时读取。
 const gaze = { sx: 0, sy: 0, ts: 0, pollTimer: null };
 // "直视镜头"的校准偏置（原来硬编码在坐姿分支里；打字/被悬停时也用它）。
 const CAM_LOOK = { x: -0.09, y: 0.10 };
 const clampSym = (v, m) => Math.max(-m, Math.min(m, v));
 function startGazePoll() {
-  if (!window.pet?.env || gaze.pollTimer) return;
+  if (!window.pet?.cursorPoint || gaze.pollTimer) return;
   gaze.pollTimer = setInterval(() => {
-    window.pet.env().then((env) => {
-      if (env?.mouse) { gaze.sx = env.mouse.x; gaze.sy = env.mouse.y; gaze.ts = performance.now(); }
+    window.pet.cursorPoint().then((point) => {
+      if (point) { gaze.sx = point.x; gaze.sy = point.y; gaze.ts = performance.now(); }
     }).catch(() => { /* 拿不到就沿用上一次的 */ });
   }, 200);
 }
@@ -1614,6 +1612,7 @@ function applyRoleUiTheme(key = formKey) {
 }
 
 function openComposer() {
+  cancelFreeActivity();
   state.composerOpen = true;
   document.body.classList.add('chat');
   hoverCtl?.force(false);
@@ -3344,6 +3343,7 @@ async function switchModel(key) {
 function installModel(next, loaded) {
     const first = !mesh;
     if (mesh) {
+      cancelFreeActivity();
       cancelCheek('model-switch');
       cheekGesture = null;
       beatGame = null;
@@ -3699,6 +3699,7 @@ window.pet?.onCommand?.((cmd) => {
   if (cmd === 'screen:watch:chatty') startWatch('chatty');
   if (cmd === 'screen:stop') sendText('别看了');
   if (cmd === 'screen:allow30') sendText('允许你看屏幕 30 分钟');
+  if (/^(pose|motion|pmotion):/.test(cmd)) cancelFreeActivity();
   if (cmd.startsWith('pose:')) {
     const name = cmd.slice(5);
     setPosture(name);
@@ -4843,12 +4844,14 @@ function pickSpots(env) {
     { id: 'edge-right', kind: 'edge', x: clamp(maxX - (maxX - minX) * 0.18), y: standYv, label: '右边缘' },
     { id: 'bottom-mid', kind: 'middle', x: clamp(wa.x + wa.width / 2 - b.width / 2), y: standYv, label: '底边中间' },
   ];
-  if (env.mouse) {
+  if (env.mouse && env.mouse.x >= wa.x && env.mouse.x < wa.x + wa.width &&
+      env.mouse.y >= wa.y && env.mouse.y < wa.y + wa.height) {
     const side = env.mouse.x > wa.x + wa.width / 2 ? -1 : 1;
     out.push({ id: 'near-mouse', kind: 'mouse', x: clamp(env.mouse.x + side * 280 - b.width / 2), y: standYv, label: '你鼠标旁边' });
   }
   const fg = env.fg;
-  if (fg && fg.w > 400 && fg.h > 300 && fg.process !== 'electron') {
+  if (fg && fg.w > 400 && fg.h > 300 && fg.process !== 'electron' &&
+      fg.x < wa.x + wa.width && fg.x + fg.w > wa.x && fg.y < wa.y + wa.height && fg.y + fg.h > wa.y) {
     out.push({ id: 'window-right', kind: 'window', x: clamp(fg.x + fg.w + 16), y: standYv, label: '你窗口右边' });
     out.push({ id: 'window-left', kind: 'window', x: clamp(fg.x - b.width - 16), y: standYv, label: '你窗口左边' });
   }
@@ -4873,7 +4876,8 @@ function chooseActivity(context, kind) {
 function finishActivity(decision) {
   const action = decision.action;
   behavior.timer = decision.dwell;
-  if (action === 'lean') setPosture('lean');
+  if (action === 'sit') setPosture('sit', true);
+  else if (action === 'lean') setPosture('lean');
   else if (action !== 'pause') playProcedural(action, false);
   behavior.recentActions.push(action);
   if (behavior.recentActions.length > 2) behavior.recentActions.shift();
@@ -4949,7 +4953,8 @@ function decideDestination(env) {
   const lines = sayPool[best.kind] || [''];
   return {
     id: best.id, x: best.x, y: best.y,
-    context, dwell, action: chooseActivity(context, best.kind),
+    context, dwell, action: best.id === 'corner-right' && !behavior.recentActions.includes('sit') && Math.random() < 0.4 * pref.restful
+      ? 'sit' : chooseActivity(context, best.kind),
     why,
     label: best.label,
     say: context !== 'quiet' && Math.random() < 0.15 ? lines[Math.floor(Math.random() * lines.length)] : '',

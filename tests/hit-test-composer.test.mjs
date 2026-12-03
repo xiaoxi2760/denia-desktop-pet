@@ -209,7 +209,7 @@ test('main.cjs applyHitTest ignores coarse hitRect/control, forwards local curso
       this.webContents = new EventEmitter();
       this.webContents.mainFrame = { url: '' };
       this.webContents.send = (channel, payload) => {
-        if (channel === 'pet:cursor') sentCursor.push(payload);
+        if (channel === 'pet:cursor') sentCursor.push(structuredClone(payload));
       };
       windows.push(this);
     }
@@ -221,7 +221,7 @@ test('main.cjs applyHitTest ignores coarse hitRect/control, forwards local curso
     isVisible() { return true; }
     setAlwaysOnTop() {}
     setVisibleOnAllWorkspaces() {}
-    setIgnoreMouseEvents(ignore, opts) { ignoreCalls.push({ ignore, opts: opts || null }); }
+    setIgnoreMouseEvents(ignore, opts) { ignoreCalls.push({ ignore, opts: structuredClone(opts || null) }); }
     getPosition() { return [100, 100]; }
     getBounds() { return { x: 100, y: 100, width: 360, height: 480 }; }
   }

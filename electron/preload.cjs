@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('pet', {
   setInteractive: (v) => ipcRenderer.send('pet:set-interactive', v),
   setWindowOffset: (dy) => ipcRenderer.send('pet:window-offset', dy),
   getScreen: () => ipcRenderer.invoke('pet:get-screen'),
+  cursorPoint: () => ipcRenderer.invoke('pet:cursor-point'),
   env: () => ipcRenderer.invoke('pet:env'),
   walkTo: (x, y, durationMs) => ipcRenderer.send('pet:walk-to', { x, y, durationMs }),
   walkStop: () => ipcRenderer.send('pet:walk-stop'),
