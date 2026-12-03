@@ -102,6 +102,7 @@
 
   <h2>衣服头发飘动（物理）</h2>
   <div class="opts" id="phys"></div>
+  <label class="skip"><input type="checkbox" id="roleVoice"> 播放莉莉角色语音（含开场问候）</label>
 
   </section>
   <section id="connections" hidden>
@@ -189,7 +190,7 @@
       red: '白娅娅 · 绒袖', blue: '黑娅娅', solar5: 'Solar5 打歌服', white: '白裙绷带',
       lily: '莉莉', lily_nurse: '护士莉莉', lily_tights: '黑丝莉莉',
     };
-    const COVER_ART_FORMS = new Set(['lily', 'lily_nurse', 'lily_tights']);
+    const COVER_ART_FORMS = new Set(['red', 'lily', 'lily_nurse', 'lily_tights']);
     let backendEdited = false;
     function showSection(appearance) {
       document.getElementById('appearance').hidden = !appearance;
@@ -274,6 +275,7 @@
       radioGroup(document.getElementById('phys'), 'phys',
         state.phys.map((p) => ({ key: p.key, label: p.label, desc: p.desc })),
         cfg.phys || 'off', true);
+      document.getElementById('roleVoice').checked = cfg.roleVoice !== false;
       document.getElementById('skip').checked = !!cfg.skip;
       document.getElementById('launch').disabled = false;
       if (state.running) {
@@ -498,6 +500,7 @@
       }
     });
 
+    window.pet?.onRoleVoice?.(enabled => { document.getElementById('roleVoice').checked = enabled; });
     document.getElementById('launch').addEventListener('click', () => {
       if (!window.pet?.launcherLaunch) return;
       const dpr = pick('dpr');
@@ -516,6 +519,7 @@
         size: pick('size') || 'pocket',
         dpr: dpr === null ? 2 : Number(dpr),
         phys: pick('phys') || 'off',
+        roleVoice: document.getElementById('roleVoice').checked,
         skip: document.getElementById('skip').checked,
       });
       document.getElementById('note').textContent = '好嘞，这就去～（窗口会缩到后台，随时再唤出来）';

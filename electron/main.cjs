@@ -698,10 +698,35 @@ function normalizeLauncherCfg(cfg) {
     size: Object.hasOwn(LAUNCHER_SIZES, c.size) ? c.size : DEFAULT_LAUNCHER_SIZE,
     dpr: LAUNCHER_DPRS.some((d) => d.value === Number(c.dpr)) ? Number(c.dpr) : 2,
     phys: LAUNCHER_PHYS.some((p) => p.key === c.phys) ? c.phys : 'off',
+    roleVoice: c.roleVoice !== false,
     skip: !!c.skip,
     // maybeShowHideHint 的记录也在这里保留；旧 normalize 会把它丢掉，导致每次重启都弹。
     hideHintShown: !!c.hideHintShown,
   };
+}
+let openingClaimed = false;
+ipcMain.handle('pet:opening-voice', (event) => {
+  if (!win || event.sender !== win.webContents) return null;
+  const opening = !openingClaimed;
+  openingClaimed = true;
+  return { enabled: launcherCfg.roleVoice, opening };
+});
+function publishRoleVoice() {
+  for (const w of [win, launcherWin, settingsWin]) {
+    if (w && !w.isDestroyed()) w.webContents.send('pet:role-voice', launcherCfg.roleVoice);
+  }
+}
+function setRoleVoice(enabled) {
+  if (typeof enabled !== 'boolean') return;
+  launcherCfg.roleVoice = enabled;
+  writeLauncherCfg(launcherCfg);
+  publishRoleVoice();
+  refreshTrayMenu();
+}
+ipcMain.on('pet:set-role-voice', (_event, enabled) => setRoleVoice(enabled));
+function roleVoiceItem() {
+  return { label: '播放莉莉角色语音', type: 'checkbox', checked: launcherCfg.roleVoice,
+    click: item => setRoleVoice(item.checked) };
 }
 function petQueryFromCfg(cfg) {
   const q = new URLSearchParams();
@@ -771,6 +796,7 @@ ipcMain.on('pet:launcher-launch', (_e, raw) => {
   const previous = launcherCfg;
   launcherCfg = normalizeLauncherCfg({ ...launcherCfg, ...(raw || {}) });
   writeLauncherCfg(launcherCfg);
+  if (previous.roleVoice !== launcherCfg.roleVoice) publishRoleVoice();
   const query = petQueryFromCfg(launcherCfg);
   const size = LAUNCHER_SIZES[launcherCfg.size] || LAUNCHER_SIZES[DEFAULT_LAUNCHER_SIZE];
   if (win) {
@@ -1090,6 +1116,7 @@ function refreshTrayMenu() {
     { label: '恢复默认大小', click: resetSize },
     { label: '回到右下角', click: moveToCorner },
     modelMenu(),
+    roleVoiceItem(),
     { label: '锁定位置（防误拖）', type: 'checkbox', checked: posLocked, click: () => { if (win) win.webContents.send('pet:command', 'lock:toggle'); } },
     { type: 'separator' },
     { label: '桌宠总管理器…', click: () => launchInstance(app, ['--pet-manager']).catch(() => {}) },
@@ -1434,6 +1461,7 @@ ipcMain.on('pet:context-menu', () => {
         { label: '随便来一口（随机）', click: () => feedHer('random') },
       ],
     },
+    roleVoiceItem(),
     { label: '锁定位置（防误拖）', type: 'checkbox', checked: posLocked, click: () => { if (win) win.webContents.send('pet:command', 'lock:toggle'); } },
     { type: 'separator' },
     {

@@ -247,6 +247,53 @@ const STANCES = {
     首: { z: 0.14, y: 0.06, x: -0.08 }, 頭: { z: 0.08, y: 0.05 },
   },
 };
+// 莉莉实机正面与侧面：肩臂贴近躯干，双手停在裙摆外，手肘与膝盖微屈。
+const LILY_REST = {
+  下半身: { y: .045, z: -.025 }, 上半身: { y: -.075, z: .028 }, 首: { y: .045, z: -.025 },
+  左肩: { z: -.025 }, 右肩: { z: .035 },
+  左腕: { x: .09, y: .04, z: -.06 }, 右腕: { x: .12, y: -.035, z: .085 },
+  左ひじ: { x: -.19, y: -.21, z: -.12 }, 右ひじ: { x: -.16, y: .18, z: .105 },
+  左手首: { x: -.06, y: .16, z: .09 }, 右手首: { x: -.04, y: -.13, z: -.07 },
+  左足: { x: -.035, z: .025 }, 左ひざ: { x: .065 }, 右足: { z: -.015 },
+};
+// 指尖朝掌心依次收拢，食指留松一点，避免四指并排垂直。
+for (const [side, sign] of [['左', -1], ['右', 1]]) {
+  for (const [finger, bend] of Object.entries({ 人指: .06, 中指: .14, 薬指: .22, 小指: .27 })) {
+    LILY_REST[side + finger + '１'] = { z: sign * bend };
+    LILY_REST[side + finger + '２'] = { z: sign * bend * 1.3 };
+  }
+}
+let lilySleeves = [];
+function bindLilySleeves() {
+  lilySleeves = [];
+  if (!lilyForm) return;
+  for (const side of ['左', '右']) {
+    const arm = bones[side + '腕'];
+    if (!arm) continue;
+    const panels = [];
+    for (const bone of Object.values(bones)) {
+      const match = /^([左右])袖AA_(\d+)_\d+$/.exec(bone.name);
+      if (match && match[1] === side) panels.push({ bone, row: Number(match[2]) });
+    }
+    if (panels.length) lilySleeves.push({ arm, panels, sign: side === '左' ? -1 : 1, follow: arm.rotation.z });
+  }
+}
+
+// 同一截面上的七根骨用相同弯角，以免环状布面裂开；沿长度逐节垂落。
+function updateLilySleeves(dt, t) {
+  if (physics && physicsMode === 'full') return;
+  for (const sleeve of lilySleeves) {
+    const angle = sleeve.arm.rotation.z;
+    sleeve.follow += (angle - sleeve.follow) * (1 - Math.exp(-dt * 4));
+    const lag = THREE.MathUtils.clamp(sleeve.follow - angle, -.45, .45);
+    for (const { bone, row } of sleeve.panels) {
+      const depth = row / 15;
+      const flutter = Math.sin(t * 1.15 - depth * 1.8 + sleeve.sign * .4);
+      bone.rotation.z += sleeve.sign * (.017 + .011 * (1 - depth)) + lag * .075;
+      bone.rotation.x += depth * (.007 + flutter * .009);
+    }
+  }
+}
 const STANCE_NAMES = Object.keys(STANCES);
 let stanceName = params.get('stance') || 'auto';        // auto = 自己轮换；也可以指定某一套
 let stanceCurrent = {};                                 // 当前插值出来的姿势（逐骨骼）
@@ -268,6 +315,13 @@ function setStance(name, holdMs) {
   return true;
 }
 function pickStance() {
+  if (lilyForm) {
+    stanceCurrent.name = '莉莉垂手';
+    stanceCurrent.target = LILY_REST;
+    stanceNextAt = Infinity;
+    window.__stance = stanceCurrent.name;
+    return;
+  }
   const pool = STANCE_NAMES.filter((n) => n !== stanceCurrent.name);
   const next = pool[Math.floor(Math.random() * pool.length)] || STANCE_NAMES[0];
   stanceCurrent.name = next;
@@ -1004,6 +1058,12 @@ function applyIdle(dt, t) {
     stanceWeight = Math.min(stanceWeight, 0.1);
   }
   updateStance(dt);
+  if (lilyForm) {
+    const shift = Math.sin(t * .43) * stanceWeight;
+    idle['左腕'].x += shift * .024;
+    idle['右腕'].x -= shift * .019;
+    idle['上半身'].y += shift * .016;
+  }
   if (behavior.mode === 'walking') {
     // 程序化走路：大腿/膝盖交替摆动 + 手臂反向摆 + 身体上下起伏
     // 步频按"能走到的速度"来定：一个完整步周期 = 两步，步幅由腿长×摆幅换算成像素。
@@ -1061,6 +1121,7 @@ function applyIdle(dt, t) {
         if (bp) b.position.copy(bp);
       }
     }
+    updateLilySleeves(dt, t);
     if (bones['センター']) {
       const bpC = basePos['センター'] || ZERO_POS;
       bones['センター'].position.set(
@@ -1678,18 +1739,43 @@ function cleanForSpeech(text) {
     .trim();
 }
 
-async function playHerVoice(text) {
+const lilyLines = {
+  opening: ['023-入队·一.wav', '025-入队·三.wav', '029-突破·四.wav', '021-自我介绍.wav'],
+  activity: [],
+};
+let roleVoiceEnabled = true;
+let roleVoiceEpoch = 0;
+function stopRoleVoice() {
+  roleVoiceEpoch++;
+  if (currentAudio?.roleLine) currentAudio.__retire(true);
+}
+window.pet?.onRoleVoice?.(enabled => {
+  roleVoiceEnabled = enabled;
+  if (!enabled) stopRoleVoice();
+});
+function playLilyLine(kind) {
+  const pool = lilyLines[kind];
+  if (!roleVoiceEnabled || !lilyForm || !pool.length || voicePlaying || speech.pumping || speech.queue.length) return;
+  const label = pool[Math.floor(Math.random() * pool.length)];
+  const root = viaProtocol ? 'denia://audio/' : '/audio/';
+  return playHerVoice('', { url: root + 'voice/lily/' + encodeURIComponent(label), label });
+}
+
+async function playHerVoice(text, roleLine = null) {
   const line = cleanForSpeech(text);
-  if (!line) return false;
+  if (!line && !roleLine) return false;
+  const epoch = roleVoiceEpoch;
   try {
-    const r = await window.pet.voice(line);
-    if (!r?.ok || !r.url) { window.__voiceError = r?.error || '合成失败'; return false; }
+    const r = roleLine || await window.pet.voice(line);
+    if ((!roleLine && !r?.ok) || !r.url) { window.__voiceError = r?.error || '合成失败'; return false; }
     ensureAudio();
     if (audioCtx.state === 'suspended') await audioCtx.resume();
     const buf = await (await fetch(r.url)).arrayBuffer();
-    const blobUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/mpeg' }));
+    if (roleLine && (epoch !== roleVoiceEpoch || !roleVoiceEnabled || !lilyForm || currentAudio || speech.pumping)) return false;
+    const blobUrl = URL.createObjectURL(new Blob([buf], { type: roleLine ? 'audio/wav' : 'audio/mpeg' }));
 
     const audio = new Audio();
+    audio.roleLine = !!roleLine;
     audio.src = blobUrl;
     const src = audioCtx.createMediaElementSource(audio);
     src.connect(analyser);
@@ -1709,6 +1795,7 @@ async function playHerVoice(text) {
     const retire = (advanceQueue) => {
       if (retired) return;
       retired = true;
+      audio.pause();
       if (counted) { counted = false; audioPlayingCount = Math.max(0, audioPlayingCount - 1); window.__activeAudio = audioPlayingCount; }
       if (currentAudio === audio) currentAudio = null;
       voicePlaying = false;
@@ -1740,6 +1827,7 @@ async function playHerVoice(text) {
       retire(true);          // ← 关键补：播不了也必须收尾，否则 voicePlaying 永久卡在 true
       throw e;
     }
+    if (retired) return false;
     voicePlaying = true;
     window.__voicePlaying = true;
     window.__lastVoice = { url: r.url, ms: r.ms, label: r.label };
@@ -3344,6 +3432,7 @@ function installModel(next, loaded) {
     const first = !mesh;
     if (mesh) {
       cancelFreeActivity();
+      stopRoleVoice();
       cancelCheek('model-switch');
       cheekGesture = null;
       beatGame = null;
@@ -3622,6 +3711,9 @@ function installModel(next, loaded) {
       baseRot[name] = { x: b.rotation.x, y: b.rotation.y, z: b.rotation.z };
       basePos[name] = b.position.clone();
     }
+    bindLilySleeves();
+    stanceCurrent = {};
+    setStance(stanceName);
     basePose = { centreY: basePos['センター']?.y ?? 0 };
     if (first && params.get('pose')) setPosture(params.get('pose'));
     window.__mesh = mesh;          // 调试用
@@ -3660,6 +3752,14 @@ function installModel(next, loaded) {
       }
     }, 800);
     window.__ready = true;
+    if (first) {
+      const epoch = roleVoiceEpoch;
+      window.pet?.claimOpeningVoice?.().then(pref => {
+        if (!pref || epoch !== roleVoiceEpoch) return;
+        roleVoiceEnabled = pref.enabled;
+        if (pref.opening) playLilyLine('opening');
+      }).catch(() => {});
+    }
     window.pet?.modelState?.('running');
     window.__morphCount = Object.keys(morphs.dict).length;
     window.__boneCount = Object.keys(bones).length;
@@ -4874,6 +4974,7 @@ function chooseActivity(context, kind) {
 }
 
 function finishActivity(decision) {
+  playLilyLine('activity');
   const action = decision.action;
   behavior.timer = decision.dwell;
   if (action === 'sit') setPosture('sit', true);

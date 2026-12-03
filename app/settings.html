@@ -43,6 +43,7 @@
   <label>人设卡（留空 = 用内置的鸣潮·达妮娅官方卡）</label>
   <textarea id="persona" placeholder="留空即可使用内置人设"></textarea>
 
+  <label><input type="checkbox" style="width:auto" id="roleVoice" disabled> 播放莉莉角色语音（含开场问候）</label>
   <label>她的声音 · 引擎</label>
   <select id="vEngine">
     <option value="sapi">本机 Windows 语音（零配置，默认）</option>
@@ -187,6 +188,12 @@
   <script>
     const $ = (id) => document.getElementById(id);
     const s = window.pet;
+    s.launcherState().then(({ cfg }) => {
+      $('roleVoice').checked = cfg.roleVoice;
+      $('roleVoice').disabled = false;
+    });
+    s.onRoleVoice(enabled => { $('roleVoice').checked = enabled; });
+    $('roleVoice').onchange = () => s.setRoleVoice($('roleVoice').checked);
     const VFIELDS = ['sapiVoice','sovitsUrl','sovitsRef','sovitsPrompt','sovitsPromptLang','sovitsLang','sovitsGptWeights','sovitsSovitsWeights','fishUrl','fishKey','fishRefId','fishModel','oaiUrl','oaiKey','oaiModel','oaiVoice','volcanoUrl','volcanoAppId','volcanoToken','volcanoCluster','volcanoVoiceId','minimaxUrl','minimaxKey','minimaxVoiceId','minimaxModel','volcano3Url','volcano3ApiKey','volcano3AppId','volcano3AccessKey','volcano3Resource','volcano3Speaker'];
     function showEngine(eng) {
       $('gSapi').hidden = eng !== 'sapi';

@@ -12,7 +12,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const SRC = path.resolve(import.meta.dirname, '..');
-const OUT = path.join(SRC, '发布', '娅娅桌宠');
+const share = process.argv.includes('--share');
+const OUT = path.join(SRC, '发布', share ? '娅娅桌宠-外测版' : '娅娅桌宠');
 const APP = path.join(OUT, 'resources', 'app');
 const DIST = path.join(SRC, 'node_modules', 'electron', 'dist');
 
@@ -55,16 +56,39 @@ if (!fs.existsSync(path.join(DIST, 'electron.exe'))) {
 copyDir(DIST, OUT);
 
 console.log('[3/6] 复制应用源码 …');
-for (const name of ['electron', 'app', 'assets', 'audio', 'tools', 'motions', 'docs', 'presets']) {
-  copyDir(path.join(SRC, name), path.join(APP, name));
+const runtimeDirs = ['electron', 'app', 'assets', 'audio', 'tools', 'motions', 'docs', 'presets'];
+if (share) {
+  // 只取版本库里的资源，不能把开发机的适配器私有配置一起装包。
+  const tracked = spawnSync('git', ['ls-files', '-z', '--', ...runtimeDirs], { cwd: SRC, encoding: 'utf8' });
+  if (tracked.status !== 0) throw new Error('无法取得外测包文件清单');
+  for (const name of tracked.stdout.split('\0').filter(Boolean)) {
+    const dest = path.join(APP, name);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(path.join(SRC, name), dest);
+  }
+} else {
+  for (const name of runtimeDirs) copyDir(path.join(SRC, name), path.join(APP, name));
 }
 for (const name of ['package.json', 'package-lock.json', 'config.example.json', 'README.md', 'CHANGELOG.md']) {
   const f = path.join(SRC, name);
   if (fs.existsSync(f)) fs.copyFileSync(f, path.join(APP, name));
 }
 
-console.log('[4/6] 复制模型（较大，稍等）…');
-copyDir(path.join(SRC, 'model'), path.join(APP, 'model'));
+if (share) {
+  const modelDest = path.join(APP, 'model');
+  fs.mkdirSync(modelDest, { recursive: true });
+  // 保留套装目录名，方便测试者对照原始下载包放置 PMX 和同目录贴图。
+  for (const entry of fs.readdirSync(path.join(SRC, 'model'), { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const folder = path.join(SRC, 'model', entry.name);
+    for (const file of fs.readdirSync(folder, { recursive: true }).filter(f => /\.pmx$/i.test(f))) {
+      fs.mkdirSync(path.join(modelDest, entry.name, path.dirname(file)), { recursive: true });
+    }
+  }
+} else {
+  console.log('[4/6] 复制本地自用模型 …');
+  copyDir(path.join(SRC, 'model'), path.join(APP, 'model'));
+}
 
 console.log('[5/6] 改名 exe + 图标 …');
 fs.renameSync(path.join(OUT, 'electron.exe'), path.join(OUT, '娅娅.exe'));
@@ -104,9 +128,14 @@ fs.writeFileSync(path.join(OUT, '使用说明.txt'), [
   '· 开机自启：托盘菜单勾「开机自动出现」，或 Win+R 输入 shell:startup，',
   '  把启动程序的快捷方式放进去。',
   '· 桌面快捷方式想换图标：右键快捷方式 → 属性 → 更改图标 → 选本目录的 娅娅.ico。',
+  ...(share ? [
+    '· 首次使用前，请自行从原作者取得要测试的角色模型。打开 resources/app/model，将对应 PMX 和同包贴图放入预建的套装目录，保留相对路径。',
+    '  已有同版桌宠的测试者也可以把自己电脑上的 model 目录合并到该处。只需准备所选角色的套装。',
+  ] : [
   '· 整个文件夹可以整体搬走/复制到别的机器（模型已内置；各角色配置在 %APPDATA%/denia-desktop）。',
   '· 模型版权归广州库洛科技（鸣潮二次创作素材），禁止再配布与商用——',
   '  这个文件夹只能自己用，不要发给别人。',
+  ]),
   '',
 ].join('\r\n'));
 
