@@ -398,6 +398,7 @@ class OutlineEffect {
 
 					if ( cache[ key ].keepAlive === false && cache[ key ].count > removeThresholdCount ) {
 
+						cache[ key ].material.dispose();
 						delete cache[ key ];
 
 					}

@@ -630,7 +630,7 @@ const LAUNCHER_FORMS = [
   { key: 'lily', label: '莉莉', desc: '鸣潮莉莉原皮（1.05），1024 贴图档' },
   { key: 'lily_nurse', label: '护士莉莉', desc: '鸣潮莉莉护士服（1.1），1024 贴图档' },
   { key: 'lily_tights', label: '黑丝莉莉', desc: '透肉黑丝裤袜 + 紫色高跟凉鞋，1024 贴图档' },
-].filter((f) => FORM_KEYS.includes(f.key));
+];
 const LAUNCHER_DPRS = [
   { value: 1.25, label: '流畅', desc: '渲染上限 1.25x，最省显存' },
   { value: 2, label: '标准', desc: '渲染上限 2x（默认）' },
@@ -657,7 +657,7 @@ function writeLauncherCfg(cfg) {
 function normalizeLauncherCfg(cfg) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
   return {
-    form: FORM_KEYS.includes(c.form) ? c.form : DEFAULT_FORM,
+    form: FORM_KEYS_ALL.includes(c.form) ? c.form : DEFAULT_FORM,
     size: Object.hasOwn(LAUNCHER_SIZES, c.size) ? c.size : DEFAULT_LAUNCHER_SIZE,
     dpr: LAUNCHER_DPRS.some((d) => d.value === Number(c.dpr)) ? Number(c.dpr) : 2,
     phys: LAUNCHER_PHYS.some((p) => p.key === c.phys) ? c.phys : 'off',
@@ -670,7 +670,7 @@ function petQueryFromCfg(cfg) {
   const q = new URLSearchParams();
   // form 永远显式携带（包括 red）：渲染层在没有 form 参数时会回退到 localStorage 的
   // 上次记录，切回默认形态时若不带参数会加载成旧形态。
-  if (cfg.form && FORM_KEYS.includes(cfg.form)) q.set('form', cfg.form);
+  if (cfg.form && FORM_KEYS_ALL.includes(cfg.form)) q.set('form', cfg.form);
   // pet 参数告诉渲染层'我是哪个角色实例'（决定它的兜底默认形态与表情白名单）
   q.set('pet', PET_ID);
   q.set('view', 'bust');
@@ -726,7 +726,7 @@ ipcMain.handle('pet:launcher-state', () => {
     const { w, h } = fitToScreen(width, height, area);
     return [key, w + ' × ' + h];
   }));
-  return { petName: PET.name, cfg: launcherCfg, forms: LAUNCHER_FORMS, sizes, sizeHints,
+  return { petName: PET.name, cfg: launcherCfg, forms: LAUNCHER_FORMS.filter(f => FORM_KEYS.includes(f.key) || f.key === launcherCfg.form), sizes, sizeHints,
     dprs: LAUNCHER_DPRS, phys: LAUNCHER_PHYS, running: !!win };
 });
 
@@ -737,10 +737,10 @@ ipcMain.on('pet:launcher-launch', (_e, raw) => {
   const query = petQueryFromCfg(launcherCfg);
   const size = LAUNCHER_SIZES[launcherCfg.size] || LAUNCHER_SIZES[DEFAULT_LAUNCHER_SIZE];
   if (win) {
-    // 桌宠已在跑（从托盘打开的启动器）：直接套用——换形态整页重载，尺寸即时调整。
+    // 桌宠运行时优先原地换装；其他渲染配置变更仍重新初始化页面。
     // 2026-11-16：这里原来直接 win.setSize(size)，绕过了屏幕比例上限；改为和创建/缩放
     // 同一条 fitToScreen，并按右下角（脚底）为锚点夹回工作区，避免"点一次启动就变大"。
-    currentForm = launcherCfg.form;
+
     if (previous.size !== launcherCfg.size) {
       try {
         const b = win.getBounds();
@@ -757,8 +757,13 @@ ipcMain.on('pet:launcher-launch', (_e, raw) => {
         anchorY = win.getPosition()[1] - poseWindowDy;
       } catch { /* 窗口正在关闭/被系统改动时忽略这一帧 */ }
     }
-    if (petQueryFromCfg(previous) !== query || raw?.backendEdited === true) {
+    if (petQueryFromCfg({ ...previous, form: launcherCfg.form }) !== query || raw?.backendEdited === true) {
       win.loadURL(`${SCHEME}://app/index.html?${query}`).catch(() => {});
+    } else if (launcherCfg.form !== currentForm) {
+      const next = launcherCfg.form;
+      launcherCfg.form = currentForm;
+      writeLauncherCfg(launcherCfg);
+      win.webContents.send('pet:command', 'model:' + next);
     }
     refreshTrayMenu();
   } else {
@@ -1009,6 +1014,15 @@ function buildTrayIcon() {
   return nativeImage.createEmpty();
 }
 
+function modelMenu() {
+  return { label: '切换模型（外观）', submenu: Object.values(PETS).map(role => ({
+    label: role.name,
+    submenu: role.forms.map(key => ({
+      label: FORM_LABELS[key], type: 'radio', checked: currentForm === key,
+      click: () => win?.webContents.send('pet:command', 'model:' + key),
+    })),
+  })) };
+}
 function refreshTrayMenu() {
   if (!tray) return;
   const menu = Menu.buildFromTemplate([
@@ -1018,26 +1032,7 @@ function refreshTrayMenu() {
     ...faceMenu(),
     { label: '恢复默认大小', click: resetSize },
     { label: '回到右下角', click: moveToCorner },
-    {
-      // 换装（2026-10-25）：整页重载换模型；渲染层会把选择记进 localStorage，
-      // 下次启动自动恢复（托盘勾选状态由 pet:ui-state 的 form 字段同步回来）。
-      label: '换装',
-      submenu: FORM_KEYS.map((key) => ({
-        label: FORM_LABELS[key],
-        type: 'radio',
-        checked: currentForm === key,
-        click: () => {
-          if (!win || currentForm === key) return;
-          currentForm = key;
-          // 同步进启动器配置：skip 直启路径下次就用这套形态，避免两处记忆打架
-          launcherCfg = normalizeLauncherCfg({ ...launcherCfg, form: key });
-          writeLauncherCfg(launcherCfg);
-          // 重载时带上画质/物理等启动参数：换形态不应该把画质设置弄丢
-          const q = petQueryFromCfg(launcherCfg);
-          try { win.loadURL(`${SCHEME}://app/index.html${q ? '?' + q : ''}`); } catch { /* 窗口已关就算了 */ }
-        },
-      })),
-    },
+    modelMenu(),
     { label: '锁定位置（防误拖）', type: 'checkbox', checked: posLocked, click: () => { if (win) win.webContents.send('pet:command', 'lock:toggle'); } },
     { type: 'separator' },
     { label: '桌宠总管理器…', click: () => launchInstance(app, ['--pet-manager']).catch(() => {}) },
@@ -1262,8 +1257,10 @@ ipcMain.on('pet:ui-state', (_e, st) => {
   if (!st) return;
   if (typeof st.locked === 'boolean') posLocked = st.locked;
   if (st.voiceMode === 'hold' || st.voiceMode === 'hands') voiceMode = st.voiceMode;
-  if (typeof st.form === 'string' && FORM_KEYS.includes(st.form) && st.form !== currentForm) {
+  if (typeof st.form === 'string' && FORM_KEYS_ALL.includes(st.form) && st.form !== currentForm) {
     currentForm = st.form;
+    launcherCfg.form = currentForm;
+    writeLauncherCfg(launcherCfg);
     refreshTrayMenu();   // 换装单选的勾选要跟上（含启动时从 localStorage 恢复的形态）
   }
 });
@@ -1318,6 +1315,7 @@ ipcMain.on('pet:context-menu', () => {
   if (!win) return;
   Menu.buildFromTemplate([
     ...faceMenu(),
+    modelMenu(),
     { label: '跟她说句话…', click: () => { if (win) { win.focus(); win.webContents.send('pet:command', 'chat'); } } },
     {
       label: '语音模式',

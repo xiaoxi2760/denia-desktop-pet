@@ -126,6 +126,20 @@ function makeController(data) {
       lastRange.count = vertex * 3 + 3 - lastRange.start;
     } else uploadRanges.push({ start: vertex * 3, count: 3 });
   }
+  // 换装模型的脸部顶点可能分散在许多材质段。保留最大的三个间隙，
+  // 其余段合并，使每帧最多四次上传，同时尽量少传无关顶点。
+  if (uploadRanges.length > 4) {
+    const gaps = uploadRanges.slice(1).map((range, i) => ({
+      index: i + 1, size: range.start - uploadRanges[i].start - uploadRanges[i].count,
+    }));
+    const split = new Set(gaps.sort((a, b) => b.size - a.size).slice(0, 3).map(gap => gap.index));
+    const batches = [];
+    for (const [i, range] of uploadRanges.entries()) {
+      if (!i || split.has(i)) batches.push(range);
+      else batches.at(-1).count = range.start + range.count - batches.at(-1).start;
+    }
+    uploadRanges.splice(0, uploadRanges.length, ...batches);
+  }
   // 权重本身是 JS double；用 Float32 缓存会让 0.1 等静止权重也反复变脏。
   const last = new Float64Array(morphCount);
   let applied = false;

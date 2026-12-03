@@ -68,20 +68,17 @@ const PET_ID = params.get('pet') || 'yaya';
 const PET_DEFAULT_FORM = { yaya: 'red', aimisi: 'aimisi', sigrid: 'sigrid', lily: 'lily' };
 const formFallback = PET_DEFAULT_FORM[PET_ID] || 'red';
 // 形态选择：URL ?form= 优先（托盘换装/调试用），否则用上次记住的选择，最后落回本角色默认。
-// 记在 localStorage：托盘换装是整页重载，重启后仍保持上次的形态。
+// 成功切换后保存外观，供下次启动恢复。
 const qForm = params.get('form');
 const savedForm = (() => { try { return localStorage.getItem('deniaForm'); } catch { return null; } })();
-const formKey = (qForm && FORMS[qForm]) ? qForm : ((savedForm && FORMS[savedForm]) ? savedForm : formFallback);
+let formKey = (qForm && FORMS[qForm]) ? qForm : ((savedForm && FORMS[savedForm]) ? savedForm : formFallback);
 if (qForm && FORMS[qForm]) { try { localStorage.setItem('deniaForm', qForm); } catch { /* 忽略 */ } }
-const form = FORMS[formKey];
+
 
 // 浏览器调试走本地静态服务，Electron 里走 denia:// 协议
 const viaProtocol = location.protocol === 'denia:';
 // 模型走 denia://model/（主进程会带上 CORS 头，跨 host 也能取）
 const modelRoot = viaProtocol ? 'denia://model/' : '/model/';
-const modelDir = modelRoot + form.slice(0, 2).map(encodeURIComponent).join('/') + '/';
-const modelUrl = modelDir + encodeURIComponent(form[2]);
-
 const hud = document.getElementById('hud');
 const bubbleEl = document.getElementById('bubble');
 const status = (t) => { hud.textContent = t; window.__status = t; };
@@ -123,16 +120,21 @@ window.__threeCamera = camera;      // 调试/自检用（把骨骼投影到屏�
 // 灯光配方（2026-11-15）：原 1.2/1.2/0.45 偏"白开水"，官方 MMD 示例是 ambient 3 + dir 3。
 // 改成 ambient 主导 + 中低强度主光（抬高角度减脸影）+ 冷 rim 保留。?amb/?key/?rimlight 可覆盖。
 // 白娅娅的浅色绒袖和粉发需要较低的填充光，保留主光与阴影的层次。
-const furSleeveForm = formKey === 'red';
-const lilyForm = formKey === 'lily' || formKey === 'lily_nurse' || formKey === 'lily_tights';
-scene.add(new THREE.AmbientLight(0xffffff, params.has('amb') ? Number(params.get('amb')) : (lilyForm ? 1.12 : (furSleeveForm ? 1.2 : 1.9))));
-const keyLight = new THREE.DirectionalLight(lilyForm ? 0xfff8f0 : 0xffffff, params.has('key') ? Number(params.get('key')) : (lilyForm ? 1.15 : (furSleeveForm ? 1.0 : 0.85)));
-if (lilyForm) keyLight.position.set(0.65, 1.5, 1.35);
-else keyLight.position.set(0.35, 1.6, 1.4);
-scene.add(keyLight);
-const rimLight = new THREE.DirectionalLight(0xcfe0ff, params.has('rimlight') ? Number(params.get('rimlight')) : (lilyForm ? 0.42 : (furSleeveForm ? 0.35 : 0.5)));
+let furSleeveForm, lilyForm;
+const ambientLight = new THREE.AmbientLight();
+const keyLight = new THREE.DirectionalLight();
+const rimLight = new THREE.DirectionalLight(0xcfe0ff);
 rimLight.position.set(-0.8, 0.6, -1.2);
-scene.add(rimLight);
+scene.add(ambientLight, keyLight, rimLight);
+function updateModelLighting(key) {
+  furSleeveForm = key === 'red';
+  lilyForm = key.startsWith('lily');
+  ambientLight.intensity = params.has('amb') ? Number(params.get('amb')) : lilyForm ? 1.12 : furSleeveForm ? 1.2 : 1.9;
+  keyLight.intensity = params.has('key') ? Number(params.get('key')) : lilyForm ? 1.15 : furSleeveForm ? 1 : .85;
+  keyLight.color.setHex(lilyForm ? 0xfff8f0 : 0xffffff);
+  keyLight.position.set(lilyForm ? .65 : .35, lilyForm ? 1.5 : 1.6, lilyForm ? 1.35 : 1.4);
+  rimLight.intensity = params.has('rimlight') ? Number(params.get('rimlight')) : lilyForm ? .42 : furSleeveForm ? .35 : .5;
+}
 
 // 描边（2026-11-15）：模型每个材质都带 edgeSize/edgeFlag（MMDLoader 写进
 // userData.outlineParameters，厚度 = edgeSize/300），此前 app 里没有 OutlineEffect，
@@ -143,7 +145,7 @@ const outlineEffect = new OutlineEffect(renderer, {
   defaultThickness: 0.003,
   defaultColor: [0, 0, 0],
   defaultAlpha: 1.0,
-  defaultKeepAlive: true,
+  defaultKeepAlive: false,
 });
 
 let mesh = null;
@@ -2479,7 +2481,7 @@ function tick() {
 }
 
 // ── 加载模型 ───────────────────────────────────────────────────────
-status('加载中：' + form[2]);
+
 // ── 内存优化（2026-10-22）：morph 白名单前置到 GeometryBuilder ─────────
 // 红色 PMX 自带 232 个 morph，全身 position 缓冲约 257 MiB；应用只用 16 个名字。
 // 且 setMorph 对缺失 morph 安全 no-op。旧做法是加载完再裁 morph 缓冲，
@@ -2501,7 +2503,7 @@ const MORPH_ALLOW_BY_FORM = {
   // 莉莉三套（1.05/护士服/黑丝裤袜）16 个表情名与达妮娅全同名（体检 16/16），直接复用
   lily: DANIA_MORPHS, lily_nurse: DANIA_MORPHS, lily_tights: DANIA_MORPHS,
 };
-const MORPH_ALLOW = MORPH_ALLOW_BY_FORM[formKey] || DANIA_MORPHS;
+
 // 驱动逻辑用"角色中立名"（达妮娅名）调用，M() 按当前形态映射成实际名：
 // 视线/口型/情绪的 setMorph 调用点全部经 M() 取名；未列映射 = 名字相同。
 // （体检实证：西格莉卡视线方向与达妮娅同向，Left meanDx=+0.153 ≈ 达妮娅 left +0.122，换名无需翻符号）
@@ -2510,13 +2512,88 @@ const MORPH_ALIASES_BY_FORM = {
   sigrid: { left: 'Left', right: 'Right', up: 'Up', down: 'Down', '口': 'ああ', '笑い目': '笑い目+' },
   lily: {}, lily_nurse: {}, lily_tights: {},
 };
-const MORPH_ALIAS = MORPH_ALIASES_BY_FORM[formKey] || {};
-const M = (name) => MORPH_ALIAS[name] || name;
-const mmdLoader = new MMDLoader();
-mmdLoader.setMorphWhitelist(MORPH_ALLOW);
-mmdLoader.load(
-  modelUrl,
-  (loaded) => {
+const M = name => MORPH_ALIASES_BY_FORM[formKey]?.[name] || name;
+let requestedForm;
+let loadingModel = false;
+function disposeModel(model) {
+  const textures = new Set();
+  for (const mat of model.material) {
+    for (const value of Object.values(mat)) if (value?.isTexture) textures.add(value);
+    for (const uniform of Object.values(mat.uniforms || {})) {
+      if (uniform.value?.isTexture) textures.add(uniform.value);
+    }
+    mat.dispose();
+  }
+  for (const tex of textures) tex.dispose();
+  model.geometry.dispose();
+  model.skeleton?.dispose();
+}
+async function switchModel(key) {
+  if (!Object.hasOwn(FORMS, key)) return;
+  requestedForm = key;
+  if (loadingModel) return;
+  loadingModel = true;
+  try {
+    while (!mesh || formKey !== requestedForm) {
+      const next = requestedForm;
+      const form = FORMS[next];
+      status('加载中：' + form[2]);
+      let candidate;
+      try {
+        candidate = await new Promise((resolve, reject) => {
+          const manager = new THREE.LoadingManager();
+          let parsed;
+          manager.onLoad = () => { if (parsed) resolve(parsed); };
+          const loader = new MMDLoader(manager);
+          loader.setMorphWhitelist(MORPH_ALLOW_BY_FORM[next] || DANIA_MORPHS);
+          loader.load(modelRoot + form.map(encodeURIComponent).join('/'), model => { parsed = model; },
+            undefined, error => { if (!parsed) reject(error); });
+        });
+      } catch (error) {
+        if (requestedForm !== next) continue;
+        window.__error = String(error);
+        status('加载失败：' + form[2]);
+        if (mesh) say('模型加载失败，继续使用当前外观。', 4);
+        else window.pet?.modelState?.('error');
+        break;
+      }
+      if (requestedForm !== next) { disposeModel(candidate); continue; }
+      installModel(next, candidate);
+    }
+  } finally {
+    loadingModel = false;
+  }
+}
+function installModel(next, loaded) {
+    const first = !mesh;
+    if (mesh) {
+      stopCheek();
+      beatGame = null;
+      cheekMode = 'off';
+      mixer?.stopAllAction();
+      mixer?.uncacheRoot(mesh);
+      mixer = null;
+      motionFade = null;
+      motionPlaying = false;
+      pmot.name = null;
+      document.body.classList.remove('motioning');
+      disposePhysics(physics);
+      physics = null;
+      physicsBones = [];
+      SEC.ready = false;
+      SEC.hipInit = false;
+      SEC.hipQInit = false;
+      SEC.hipAcc.set(0, 0, 0);
+      SEC.omega.set(0, 0, 0);
+      SEC.restQuat.clear(); SEC.restPos.clear(); SEC.baseQ.clear();
+      SEC.hipVel.set(0, 0, 0);
+      bones = {};
+      scene.remove(mesh);
+      disposeModel(mesh);
+    }
+    formKey = next;
+    const form = FORMS[next];
+    updateModelLighting(next);
     mesh = loaded;
     scene.add(mesh);
     // ── 清晰度（2026-10-25）：贴图各向异性过滤 ──────────────────────
@@ -2750,14 +2827,14 @@ mmdLoader.load(
       basePos[name] = b.position.clone();
     }
     basePose = { centreY: basePos['センター']?.y ?? 0 };
-    if (params.get('pose')) setPosture(params.get('pose'));
+    if (first && params.get('pose')) setPosture(params.get('pose'));
     cheekGesture = createCheekGesture(mesh, camera, canvas);
     window.__mesh = mesh;          // 调试用
     window.__camera = camera;      // 调试用（量姿势在屏幕上的实际范围）
 
     resize();
     frameCamera();
-    tick();
+    if (first) tick();
     // 物理：Ammo 懒加载（2026-10-15 优化）——默认 off 不拉 wasm；开物理时才按需加载
     if (physicsMode === 'off') {
       setPhysicsMode('off');
@@ -2767,8 +2844,8 @@ mmdLoader.load(
         setPhysicsMode(physicsMode);
       });
     }
-    setInterval(pollHerMessages, 4000);
-    startGazePoll();               // 全局鼠标跟随（眼神）——模型就位后才开始轮询
+    if (first) setInterval(pollHerMessages, 4000);
+    if (first) startGazePoll();               // 全局鼠标跟随（眼神）——模型就位后才开始轮询
     // 表情诊断（2026-11-15）：按"角色中立名"核对实际存在的 morph，配新模型时一眼看出缺什么。
     // setMorph 对缺失名字安全 no-op 并返回 false，所以这里置 0 无任何视觉影响。
     window.__morphCheck = {
@@ -2777,7 +2854,7 @@ mmdLoader.load(
       mouth: setMorph(M('口'), 0), smile: setMorph(M('にこり'), 0), laugh: setMorph(M('笑い'), 0),
       blush: setMorph(M('照れ'), 0), surprise: setMorph(M('びっくり'), 0), smileEyes: setMorph(M('笑い目'), 0),
     };
-    setTimeout(async () => {
+    if (first) setTimeout(async () => {
       const st = await window.pet?.bridgeStatus?.();
       if (st?.ok) {
         await pollHerMessages();
@@ -2792,12 +2869,14 @@ mmdLoader.load(
     window.__morphCount = Object.keys(morphs.dict).length;
     window.__boneCount = Object.keys(bones).length;
     status(`已加载 ${form[2]}\n顶点 ${mesh.geometry.attributes.position.count} · 骨骼 ${window.__boneCount} · 表情 ${window.__morphCount}`);
-  },
-  (ev) => { if (ev.total) status('加载中 ' + Math.round(ev.loaded / ev.total * 100) + '%'); },
-  (err) => { window.pet?.modelState?.('error'); status('加载失败：' + (err?.message || err)); window.__error = String(err?.message || err); },
-);
+    try { localStorage.setItem('deniaForm', next); } catch {}
+    reportUiState();
+}
+switchModel(formKey);
+
 
 window.pet?.onCommand?.((cmd) => {
+  if (cmd.startsWith('model:')) { void switchModel(cmd.slice(6)); return; }
   if (cmd.startsWith('cheek:')) { changeCheekMode(cmd.slice(6)); return; }
   if (cmd === 'wave') { state.wave = 1; say('在呢在呢～', 3); }
   if (cmd === 'rest') { state.smile = 0.1; say('那我先歇会儿。', 3); }
@@ -3588,7 +3667,9 @@ function playMotion(fileName) {
   window.__motionError = null;
   const url = (viaProtocol ? 'denia://motions/' : '/motions/') + encodeURIComponent(fileName);
   const loop = /idle|待机|呼吸/i.test(fileName);
+  const sourceModel = mesh;
   new MMDLoader().loadAnimation(url, mesh, (clip) => {
+    if (sourceModel !== mesh) return;
     window.__lastClip = { names: clip.tracks.map((t) => t.name).slice(0, 25), total: clip.tracks.length };
     mirrorGrantTracks(clip);          // 让"付与"骨骼（足D 等）跟着动，否则腿不动
     if (mixer) { mixer.stopAllAction(); mixer.uncacheRoot(mesh); }
