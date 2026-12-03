@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "comment": "达妮娅（娅娅）专属脸颊互动音效清单（red / blue / white / solar5 四套装扮共用，优先于 default）。将游戏提取的 .wav 放入本目录并填入 files 即可替换。",
+  "events": {
+    "poke": { "files": [], "volume": 0.8, "channel": "sfx", "pan": true, "pitchJitter": 0.03 },
+    "angry": { "files": [], "volume": 0.9, "channel": "voice", "cooldownMs": 800 },
+    "drip": { "files": [], "volume": 0.75, "channel": "sfx", "cooldownMs": 500 },
+    "pull_release": { "files": [], "volume": 0.8, "channel": "sfx" },
+    "cup_press": { "files": [], "volume": 0.8, "channel": "voice", "cooldownMs": 600 },
+    "cup_release": { "files": [], "volume": 0.85, "channel": "voice", "cooldownMs": 600 },
+    "dizzy": { "files": [], "volume": 0.9, "channel": "voice", "cooldownMs": 900 },
+    "puff": { "files": [], "volume": 0.85, "channel": "voice", "cooldownMs": 700 }
+  }
+}

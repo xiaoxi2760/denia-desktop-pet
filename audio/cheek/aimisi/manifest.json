@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "comment": "爱弥斯脸颊互动音效清单模板（当前默认关闭互动，待按盘点结论启用并填入 .wav 后自动生效）。",
+  "events": {
+    "poke": { "files": [], "volume": 0.8, "channel": "sfx", "pan": true, "pitchJitter": 0.03 },
+    "angry": { "files": [], "volume": 0.9, "channel": "voice", "cooldownMs": 800 },
+    "drip": { "files": [], "volume": 0.75, "channel": "sfx", "cooldownMs": 500 },
+    "pull_release": { "files": [], "volume": 0.8, "channel": "sfx" },
+    "cup_press": { "files": [], "volume": 0.8, "channel": "voice", "cooldownMs": 600 },
+    "cup_release": { "files": [], "volume": 0.85, "channel": "voice", "cooldownMs": 600 },
+    "dizzy": { "files": [], "volume": 0.9, "channel": "voice", "cooldownMs": 900 },
+    "puff": { "files": [], "volume": 0.85, "channel": "voice", "cooldownMs": 700 }
+  }
+}

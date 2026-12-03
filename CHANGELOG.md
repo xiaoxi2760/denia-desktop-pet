@@ -1,5 +1,156 @@
 # 变更记录
 
+## 2026-12-03 · 原生脸颊互动（莉莉 / 达妮娅 / 西格莉卡 + 换装适配 + 可替换音效）
+
+- **统一手势与反应引擎**（`app/lib/cheek/profiles.js`、`app/lib/cheek/CheekReactionEngine.js`）：
+  - 实现戳脸（单戳余韵 & 700ms 阈值五连戳生气）、单手拉（左右独立 + 30% 固定彩蛋变体）、双手拉（镜像受力 + 专属变体）、捧脸（惊讶 → 害羞 → 享受三阶段渐进与快揉眩晕/1.1s 清退）以及释放余韵（捧满满足笑 / 久拉生闷气 / 短拉恢复）与 `Esc`/失焦/切装中断复位。
+- **局部皮肤形变、Shader 泛红、前发避让与漫画符号**（`app/lib/CheekGesture.js`、`OutlineEffect.js`、`MMDLoader.js`、`app/main.js`）：
+  - 保留唇齿/下眼睑权重保护与向内极限约束，新增侧向渐进泛红、前发避让均匀变量、嘴部说话口型保护（`SPEAKING_LIP_MORPHS`）与高刷释放余颤；
+  - 莉莉三套（`lily` / `lily_nurse` / `lily_tights`）采用独立表情符号材质与顶点驱动；达妮娅四套（`red` / `blue` / `white` / `solar5`）通过 `MMDLoader` 稀疏抽取 PMX `type=3` UV morph（`nu`/`handi`/`luanma`）与相对坐标系 `atOffset` 自动适配 `white` 身高差；西格莉卡（`sigrid`）支持共享 `Facial` 材质局部顶点符号（`#`/`汗`/`はちゅ`）并保留 `星目`/`照れ`；
+  - 爱弥斯完成盘点（`docs/爱弥斯脸颊互动盘点.md`），暂保持默认关闭，可按清单快速启用；音游入口（工单 E）按用户要求暂缓。
+- **可热替换的脸颊互动音效与语音**（`app/lib/cheek/CheekSfx.js`、`audio/cheek/*/manifest.json`、`tools/make-exe.mjs`、`docs/脸颊互动音效替换说明.md`）：
+  - 默认内置 Web Audio 程序化合成拟声，支持在 `audio/cheek/<role>/manifest.json` 或 `default/manifest.json` 直接放置游戏提取的 `.wav`/`.mp3`（支持 `sfx`/`voice` 通道防叠音、左右声像、`loop` 调制、异步解码角色代次校验防热切串音与右键/托盘静音记忆）；`tools/make-exe.mjs` 已打包 `audio/` 目录。
+- **阶段六回归与审查修补验收**：
+  - `npm test`（`morph-filter.mjs` + `sparse-morph.test.mjs` + `whisper-idle.test.cjs` + `sparse-morph-real.mjs` 遍历 9 个 PMX）与 `cheek-reaction.test.mjs` / `cheek-sfx.test.mjs`（`19/19`）全绿；
+  - 新增爱弥斯渲染层与菜单双端禁用（含跨角色热切换拦截）、松手后失焦清理连戳计数与余韵，以及打包产物 `发布/娅娅桌宠/娅娅.exe` 自定义 `.wav` 实播验证；
+  - 莉莉/达妮娅/西格莉卡在 `pocket` 档位待机与拉脸 `requestAnimationFrame` 间隔均值约 `5.0 ms`（临时脚本采样，非独立合成器实际呈现帧率），待机时脸颊位置更新计数增量为 0，达妮娅单独记录的 UV 更新计数增量也为 0；普通点击、双击聊天、`lock:toggle`、`sizeCtl`、说话护唇、换装与多实例隔离实测通过。
+
+## 2026-12-02 · 接入独立角色「莉莉」（`--pet=lily`，三套装扮）
+
+- **多角色接入**：主进程/渲染层/启动器/打包脚本新增第 4 位独立角色 `lily`（`启动莉莉.cmd` → `--pet=lily`），
+  内置三套可切换装扮：`lily`（原皮常服 `鸣潮_莉莉1.05.pmx`）、`lily_nurse`（护士服 `鸣潮_莉莉_护士服1.1.pmx`）、
+  `lily_tights`（黑丝裤袜版 `【鸣潮】莉莉-透明黑丝裤袜_by_绿豆qwq.pmx`）。
+- **贴图降档与眼部防过曝**：三套模型 ≥2048px 贴图降档至 1024px（全目录解码 RGBA：原皮 321.3→129.3 MiB、
+  护士服 325.3→121.3 MiB、黑丝裤袜 442.7→115.7 MiB），同时各自保留 2048×2048 `Eye_D` 虹膜贴图；
+  虹膜防过曝正则扩展匹配 `eye`，16 项表情与 39 项标准骨骼全命中。
+- **黑丝版默认穿搭与立绘**：因 `MMDLoader` 不执行 PMX 材质表情（type=8），在 `app/main.js` 为 `lily_tights`
+  预设「黑丝裤袜 + 紫色高跟凉鞋（主裙保持不透明）」材质显隐；生成 300×300 启动器立绘
+  `app/portraits/lily*.webp` 及起步人设卡 `assets/persona-lily.md`。
+- **头发物理狂闪与右袖绑骨修复**：
+  - `lily` 与 `lily_nurse` 的 `MI_Bangs1+`/`MI_Hair1+` 与底层发片共面且 95%～99% 透明，关闭其 `depthWrite`、
+    启用 `polygonOffset(-1,-1)` 并禁用重复描边以消除 Z-fighting 闪烁；
+  - `setPhysicsMode` 改为在原始 Bind Pose 下构造 `MMDPhysics` 并于 `applyIdle` 物理步进前刷新 `matrixWorld`，
+    同时将莉莉挂件（`香水瓶|头花|后带子|小挂饰`）纳入 `PHYS_SAFE_OFF`，消除开启飘动时的约束拉扯与抖动；
+  - 运行时将 `lily_tights`「服饰_哥特宽袖」右侧（`x < -0.5`）错绑到 `左腕` 的 504 个顶点重映射回 `右腕`，
+    并重截更新 `app/portraits/lily_tights.webp`。
+- **莉莉打光与头发/布料物理防抖优化**：
+  - 为 `lilyForm` 定制柔和立体光照配方（`amb=1.12`、侧前微暖主光 `key=1.15`、冷紫收窄菲涅尔边缘光 `rim=0.11 / pow=3.3`），
+    归一化自发光（高自发光材质乘 `0.45`、常规乘 `0.78`）并将虹膜 `irisK` 提至 `0.92`，消除皮肤发白与黑裙/黑纱泛灰；
+  - 修复 `MMDPhysics._stepSimulation` 在高刷屏下 `delta < unitStep` 强制按整步长推进导致物理倍速的 bug；
+  - 在 `setPhysicsMode` 中对 `PHYS_SAFE_OFF` 禁用刚体清零 `groupTarget`、隔离莉莉头纱（`头纱|toujin`）与发束及 `g5/g1` 的静止互撞、
+    清理锁死限位轴上的残余弹簧、将刚体质量下限设为 `0.02` 并将阻尼上限设为 `0.97`（避免 Bullet 每步强清速度失去惯性）、
+    启用 `splitImpulse` + 24 次求解迭代 + `1/120` 步长与约束柔化（`STOP_ERP=0.2` / `CFM=0.02`），
+    配合 `applyIdle` 位置混合与 32ms 本地低通平滑，消除静止 30Hz 抖动并保留自然飘动，同步重截更新 `app/portraits/lily*.webp`。
+
+- **莉莉封面图与装扮命名升级**：基于 `D:\莉莉` 两张插画无水印裁剪 `600×450` 封面 `app/portraits/lily.webp` 与 `lily_nurse.webp`，
+  并结合实机黑丝全身特征生成同画风封面 `app/portraits/lily_tights.webp`；将启动器与菜单名称统一为「莉莉」「护士莉莉」「黑丝莉莉」，
+  并在 `app/launcher.html` 为 3 装扮角色启用对称 3 列全出血封面卡排版。
+
+## 2026-11-15 · 画质升级 + 眼神/小动作（调研落地，v3-精简分支）
+
+> 调研报告：`research/模型精细度-2026-11-15.md`（三路调研 + 独立核查员逐条回访）。
+> 视觉 A/B 截图与冒烟脚本：`research/visual-check-模型精细度-20261115/`。
+
+### 画质（P0+P1 全落地，默认全开，全部可用 URL 参数覆盖/关闭）
+
+- **描边**：接回 three r166 的 `OutlineEffect`（app/lib 新增 `effects/OutlineEffect.js`），
+  逐材质厚度走 MMDLoader 写入的 `userData.outlineParameters`（edgeSize/300）。此前整层
+  描边从未画过。`?outline=0` 关；`?outscale=` 调粗细。椅子等程序化几何显式豁免
+  （OutlineEffect 对无 outlineParameters 的材质也照画）。
+- **灯光重调**：1.2/1.2/0.45 → ambient 1.9 主导 + 主光 0.85（抬高角度减脸影）+ rim 0.5。
+  `?amb/?key/?rimlight` 可覆盖。A/B 截图：旧配方明显更暗更脏。
+- **toneMapping**：默认 `NeutralToneMapping`（r162+），压过曝保饱和；AgX 实测明显去饱和
+  发灰（不采用），none 死白。`?tm=neutral|agx|aces|none`、曝光 `?tme=`。
+- **fresnel rim**：`MMDToonShader` 新增 rimColor/rimStrength/rimPower 三个全局 uniform
+  （strength=0 时零差异），默认 0.30。`?rim/?rimpow/?rimcol`。
+- **面部贴图回 2048**：红/蓝形态的 `Face01_D/Face02_D` 与 `Eye1_D/Eye2_D` 从原版目录拷回
+  （每会话 +≈45MB 显存；脸特写睫毛/虹膜/腮红明显变清晰）。
+- **眼部防过曝（虹膜发白修复，用户对照人物卡反馈"眼睛白白的"）**：运行时逐层实验
+  （round3-7，隐藏 hi 高光层/白眼球层/关眼 rim 均无效）锁定根因——ambient 1.9 + 眼球正面
+  toon 渐变照度把 Eye_D 中间调推过 1.0，过曝洗掉贴图的深紫/金/琥珀色。修复只压虹膜基层
+  （color 0.75 + toon 渐变关 + emissive 0；眼白层/高光层/睫毛不动），按名字匹配
+  `MI_Eye1/MI_Eye2/MI_Eye/Eye_`（各模型虹膜基层同构：360 面 + Eye*_D）。实测三角色
+  （达妮娅深紫金瞳/爱弥斯琥珀瞳/西格莉卡绿瞳）全部回到原角色观感。round9 按用户
+  "略深了"反馈把 0.55 调到 0.75。`?iris=0.68` 现场微调；`?eyeflat=1` 还原。
+
+### 体积与占地瘦身（2026-11-15 晚，用户反馈"太大了、经常占满屏幕、动作一会儿大一会儿小"）
+
+- **pocket 档**：LAUNCHER_SIZES 新增 `pocket: [360, 480]`（比例 0.75，可视宽度 ≈10.3 模型
+  单位——张臂 8.8 不出框；受的是比例约束不是绝对宽度，旧注释里的 420×780 出框是瘦长比例
+  的问题）。默认档切换：托盘/启动器可选，本人配置已切 pocket。
+- **屏幕占比上限（fitToScreen）**：窗口高度永远 ≤ 可用高度的 45%（用户红框实测 ≈43%），
+  等比压宽度。创建/缩放/"恢复默认"/坐姿加高/"看看屏幕"五个入口全部过这一关——托盘
+  "大一点"点多少次都不会再占满屏幕。
+- **各状态大小一致化**：相机距离收敛——动作播放 dist 1.95→**1.42**（1.34≈全身刚好占满，
+  留 6% 余量；原来富余 45%，动作时她缩到待机的一半大）、坐姿 0.58→**0.75**（原来坐姿
+  是待机的 1.7 倍大）。3.4 倍的状态跨度收敛到约 ±30%，"一会儿大一会儿小"消除。
+- **main.cjs 四处硬编码 660 改 baseWidth()/baseHeight()**：坐姿头顶留白（scaleWindow/
+  setSitTall/peekCorner）和"恢复默认大小"（原来永远回 660×860，pocket/mini 档会被放大回
+  标准档）全部按当前所选档位折算。
+- **面部贴图回 1024**（Face01_D/Face02_D，从 2048 重采样；`Eye1_D/Eye2_D` 保持 2048
+  保眼神质量）：约 −22MB 显存。pocket 窗口下脸部仅 ~150px 高，1024 仍有 6 倍过采样。
+- 内存基线：719MB WS / 646MB Private（4 进程，瘦身前实测）；瘦身后公平复测与
+  babylon-mmd/three.js 极简对照组的开销对比见 `D:\denia\research\renders-overhead-20261115\`。
+
+### 程序化动作库（2026-11-15 晚，用户点单：仿 KK 日常动作重写，不提取文件）
+
+- **v2 重写（基于实测动作曲线）**：第一版手写轨道被用户指出"僵硬、不像正常人动作"。
+  派子代理解析 motions/ 里三个社区真动作（wave/samba/idle-sway）+ 尝试抽取 KK 动画
+  （AssetRipper 工具链跑通，片段为 0.2s 静态姿势+骨骼路径混淆，放弃），产出量化画像：
+  ① wave 的挥动引擎是**肘**（肩单次抬 0→−65.9° 缓出后 hold，肘 1.0Hz 在 11.5°↔51.6° 摆动）；
+  ② 首/上半身与腕**零滞后同步**；③ 真实 MMD 关键帧是**线性+密集**（3-4f 一格，插值字节全 20），
+  自然感来自缓出布局而非平滑曲线；④ idle 振幅比 首:頭:腕:上半身 = 2.86°:1.72°:±1.72°:1.26°。
+  六个动作全部按实测重写（插值改线性+密集键、肘做引擎、同步零滞后），逐动作截图验证。
+  报告：`D:\denia\research\motion-analysis-20261115\动作数据分析.md`（含 curves JSON）。
+- **调试教训（写新动作用）**：轨道格式 [t, x, y, z]——抬臂角在 **z 槽**（腕 z 左+/右−），
+  前倾在 x 槽；数组空洞（elision）是合法语法，--check 抓不到，必须语义校验
+  （research/motion-analysis-20261115/tools/validate-pmotions.mjs）。
+- **六个新动作**（全部纯程序化骨骼轨道，叠加在待机层上，幅度对照现有安全包线）：
+  打招呼（肩抬 hold + 肘 1Hz 挥动）、鞠躬、拍拍手（肘 1.05 强弯拍打）、害羞（双手交叠身前+
+  歪头）、思考（手抚胸口）、摇头。
+- **动作相机余量修复**：dist 1.42→**1.55** + 取景带上移（dy −0.24）——原余量仅 5%，
+  wave/samba 一抬手头顶就出画；现在头顶 ≈11% / 脚下 ≈8%。`?motiondist=` 可调。
+- **气泡避脸**：动作播放期间（body.motioning）气泡自动挪到左上角——pocket 全身取景时
+  头部就在顶部 8% 处，原来正被气泡盖住。
+- **触发路径**：托盘「程序动作」子菜单（app/procedural-motions.json 共用清单 →
+  `pmotion:<key>`）；待机小动作调度随机挑选；被戳 30% 打招呼；连线成功打招呼。
+- **动作来源查证**（子代理穷尽扫描）：KK/KKS 安装内 37,856 文件 + 22,248 个 zip 包 +
+  323GB 字节级搜索，**VMD 为 0**——KK 动画全是 cf_* 原生骨架的 Unity 资产（R18 密集），
+  提取路线不可行，故走程序化重写。报告：`D:\denia\research\motion-candidates-20261115\manifest.md`。
+- **骨骼符号备忘**（写新动作用）：上半身/首/頭 x 正=前倾；腕 z 左+/右− 抬臂；
+  腕 x 正=向前（负=向后，e13 试错过）；ひじ z 左−/右+=向内弯。
+
+### 眼神（此前视线只随机游移，从不看你）
+
+- **全局鼠标跟随**：5Hz 轮询 `pet:env`（fg 已缓存，IPC 便宜），光标换算成相对头部的
+  方向驱动视线；优先级：侧身按住 > 困 > 坐姿（镜头偏置+一半跟随） > 打字/悬停（看镜头）
+  > 跟随鼠标 > 随机游移（游移带微眼跳）。方向符号经截图实测（左→左、右→右、下→下）。
+- **両目眼骨微转**：视线原来只走 morph，现在叠加眼骨小幅真实转动（`?eyebone=0` 可关）。
+- **双眨**：22% 概率连眨两下。
+
+### 骨骼动作
+
+- **自发小动作**：站着完全闲着时每 100~230s 来一次（wiggle/bob/open/挥手 VMD 各 25%），
+  幅度刻意保守（袖子刚体按站姿调的，大动作会炸布料）；被打断就安静让开。`?idleact=0` 关。
+- **被戳挥手**：onPoke 30% 概率接 wave.vmd（不与走路/动作叠加）。
+
+### 诊断与调试
+
+- `window.__morphCheck`：按角色中立名核对 11 个关键表情是否真实存在（配新模型一眼看出缺名）。
+  实测：娅娅(红)/爱弥斯 11/11，西格莉卡 10/11（本无「笑い」，安全 no-op，符合白名单设计）。
+- `window.__renderer/__outlineEffect/__gazeDebug/__forceIdleAct/__idleActState` 调试钩子。
+
+### 冒烟与回归
+
+- 三轮 CDP 冒烟全绿：morph 16/16、rim/tm/outline 生效、透明通道完好（画布角落
+  readPixels alpha=0）、无 load/physics/motion 错误、Browser.close 优雅退出；
+  sigrid 形态（独立 morph 名）同绿。
+- `test:state-sync` 75/0、`test:companion` 36/0、morph-filter 16/16 命中、
+  sparse-morph+whisper-idle 25/0。`npm test` 里 sparse-morph-real 的"上传段数≤4"失败为
+  已知基线问题（v0.3.0 前就有，对新增角色不通用；本测试只 import MMDLoader/SparseMorph-
+  Controller/three/mmdparser，本次改动未触及）。
+- 内存：除面部贴图 +≈45MB 显存外，其余增量≈0；仍在预算内。
+
 ## 2026-11-12 · v3 精简：统一聊天收敛为陪伴设备 v3（v3-精简分支）
 
 > 2026-10-27 ~ 10-31 期间三代并行的手机/统一/陪伴工作此前一直未提交，本日先按阶段

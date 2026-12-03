@@ -198,6 +198,8 @@ class DeskPetAdapter:
         c = self.cfg["maibot"]
         owner = self.cfg["owner"]
         return {
+            "account_id": c["self_id"],
+            "scope": "",
             "message_info": {
                 "platform": c["platform"],
                 "message_id": f"{time.time():.3f}-{uuid.uuid4().hex[:6]}",
@@ -230,11 +232,16 @@ class DeskPetAdapter:
             info = message.get("message_info", {})
             if info.get("platform") != self.cfg["maibot"]["platform"]:
                 return  # 不是发给本适配器平台的
-            target = (info.get("additional_config") or {}).get("platform_io_target_user_id", "")
+            add_cfg = info.get("additional_config") or {}
+            recv_user = ((info.get("receiver_info") or {}).get("user_info") or {}).get("user_id", "")
+            target = add_cfg.get("platform_io_target_user_id") or recv_user
             if str(target) != str(self.cfg["owner"]["user_id"]):
+                log.info("忽略非主人出站消息: target=%r expect=%r info=%s",
+                         target, self.cfg["owner"]["user_id"], info)
                 return  # 单主人设计：只认桌宠主人这个收件人
             text = extract_text(message.get("message_segment")).strip()
             if not text:
+                log.info("忽略空文本出站段: seg=%r", message.get("message_segment"))
                 return
             log.info("MaiBot -> 桌宠: %s", text[:60])
             if self.pending is not None:
@@ -258,8 +265,15 @@ class DeskPetAdapter:
 
     async def h_status(self, request: web.Request) -> web.Response:
         # 桌宠只看状态码；bridgeStatus 会透传 {mode, role, dshReady}（接口总览.md §5.1）
-        return web.json_response({"ok": True, "mode": "bridge", "role": "maibot-adapter",
-                                  "dshReady": False, "impl": IMPL})
+        is_conn = getattr(self._sender, "is_connected", None)
+        return web.json_response({
+            "ok": True,
+            "mode": "bridge",
+            "role": "maibot-adapter",
+            "dshReady": False,
+            "maibotConnected": bool(is_conn()) if callable(is_conn) else False,
+            "impl": IMPL,
+        })
 
     async def h_pet_chat(self, request: web.Request) -> web.Response:
         if not self._check_token(request):
@@ -358,8 +372,14 @@ class MaibotClientWrapper:
         self.client = MessageClient()
         self.client.register_message_handler(on_outbound)
 
+    def is_connected(self) -> bool:
+        conn = getattr(self.client, "connection", None)
+        return bool(conn and getattr(conn, "is_connected", lambda: False)())
+
     async def send_message(self, payload: dict) -> None:
-        await self.client.send_message(payload)
+        ok = await self.client.send_message(payload)
+        if not ok:
+            raise RuntimeError("MaiBot WebSocket 未连接或发送失败")
 
     async def run_forever(self) -> None:
         c = self.cfg["maibot"]
@@ -367,7 +387,7 @@ class MaibotClientWrapper:
         while True:
             try:
                 await self.client.connect(url=c["ws_url"], platform=c["platform"], token=token)
-                log.info("已连接 MaiBot：%s（platform=%s）", c["ws_url"], c["platform"])
+                log.info("正在连接 MaiBot：%s（platform=%s）", c["ws_url"], c["platform"])
                 await self.client.run()
             except asyncio.CancelledError:
                 raise
@@ -502,15 +522,22 @@ async def _selftest() -> int:
 
 
 def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="娅娅桌宠 ↔ MaiBot 适配层")
+    parser.add_argument("--selftest", action="store_true", help="运行不依赖 MaiBot 的内置自测")
+    parser.add_argument("--config", default=str(Path(__file__).with_name("config.toml")),
+                        help="配置文件路径（默认同目录 config.toml）")
+    args = parser.parse_args()
+
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    if "--selftest" in sys.argv:
+    if args.selftest:
         sys.exit(asyncio.run(_selftest()))
     if not MAIM_MESSAGE_OK:
         print("缺少依赖：pip install maim_message==0.6.8  （或先跑 python deskpet_adapter.py --selftest）")
         sys.exit(2)
-    cfg_path = Path(__file__).with_name("config.toml")
-    asyncio.run(run_real(cfg_path))
+    asyncio.run(run_real(Path(args.config)))
 
 
 if __name__ == "__main__":

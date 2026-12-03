@@ -8,10 +8,46 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { createWhisperIdleController, createAsrCoordinator, waitReadyBounded, DEFAULT_IDLE_MS: WHISPER_IDLE_DEFAULT_MS } = require('./whisper-idle.cjs');
 
+let cheekMode = 'off';
+let cheekMuted = false;
+let cheekSupported = true;
+const CHEEK_SUPPORTED_FORMS = new Set(['red', 'blue', 'white', 'solar5', 'sigrid', 'lily', 'lily_nurse', 'lily_tights']);
+
 function faceMenu() {
-  return [{ label: '脸颊互动', submenu: [
-    ['off', '日常'], ['single', '单手捏脸'], ['double', '双手拉脸'], ['cup', '捧脸'], ['poke', '戳脸'], ['rhythm', '节奏小游戏'],
-  ].map(([mode, label]) => ({ label, click: () => win?.webContents.send('pet:command', 'cheek:' + mode) })) }];
+  const effectiveMode = cheekSupported ? cheekMode : 'off';
+  const modes = [
+    ['off', '日常'],
+    ['single', '单手捏脸'],
+    ['double', '双手拉脸'],
+    ['cup', '捧脸'],
+    ['poke', '戳脸'],
+  ].map(([mode, label]) => ({
+    label,
+    type: 'radio',
+    checked: effectiveMode === mode,
+    enabled: mode === 'off' || cheekSupported,
+    click: () => win?.webContents.send('pet:command', 'cheek:' + mode),
+  }));
+  const submenu = [];
+  if (!cheekSupported) {
+    submenu.push({ label: '（当前角色暂未启用脸颊互动）', enabled: false });
+    submenu.push({ type: 'separator' });
+  }
+  submenu.push(...modes);
+  if (cheekSupported && effectiveMode !== 'off') {
+    submenu.push({
+      label: '退出脸颊互动（Esc）',
+      click: () => win?.webContents.send('pet:command', 'cheek:off'),
+    });
+  }
+  submenu.push({ type: 'separator' });
+  submenu.push({
+    label: '互动音效静音',
+    type: 'checkbox',
+    checked: cheekMuted,
+    click: () => win?.webContents.send('pet:command', 'cheek:mute:toggle'),
+  });
+  return [{ label: '脸颊互动', submenu }];
 }
 
 const SELF_TEST = process.env.PET_STANDALONE_SELFTEST === '1';
@@ -472,6 +508,7 @@ const FORM_KEYS = PET.forms.filter((k) => FORM_KEYS_ALL.includes(k));
 // 本角色的默认形态（娅娅=red，新角色=自己唯一那套）——normalize/查询串的兜底都用它
 const DEFAULT_FORM = FORM_KEYS[0] || 'red';
 let currentForm = DEFAULT_FORM;
+cheekSupported = CHEEK_SUPPORTED_FORMS.has(currentForm);
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -1194,7 +1231,7 @@ function setSitTall(on) {
 }
 ipcMain.on('pet:sit-tall', (_e, on) => setSitTall(!!on));
 
-// 滑块使用绝对宽度。固定右、下边缘，让轨道在窗口变大或变小时留在鼠标下面。
+// 以按下时的底边中心为缩放锚点，靠近屏幕边缘时再夹回工作区。
 function currentSizeRange() {
   const b = win.getBounds();
   const area = workAreaForBounds(b);
@@ -1207,8 +1244,12 @@ ipcMain.handle('pet:size-range', (event) => event.sender === win?.webContents ? 
 ipcMain.on('pet:sizing', (event, active) => {
   if (event.sender !== win?.webContents) return;
   if (active === true) {
+    if (sizeAnchor) return;
+    if (walkTimer) clearInterval(walkTimer);
+    walkTimer = null;
+    dragging = false;
     const b = win.getBounds();
-    sizeAnchor = { right: b.x + b.width, bottom: b.y + b.height, area: workAreaForBounds(b) };
+    sizeAnchor = { centerX: b.x + b.width / 2, bottom: b.y + b.height, area: workAreaForBounds(b) };
     interactive = true;
     win.setIgnoreMouseEvents(false);
   } else {
@@ -1222,9 +1263,9 @@ ipcMain.on('pet:size-width', (event, value) => {
   const height = Math.round(width * ratio);
   const b = win.getBounds();
   if (sitTallExtra > 0) sitTallExtra = height - Math.round(width * baseHeight() / baseWidth());
-  const anchor = sizeAnchor || { right: b.x + b.width, bottom: b.y + b.height, area: workAreaForBounds(b) };
+  const anchor = sizeAnchor || { centerX: b.x + b.width / 2, bottom: b.y + b.height, area: workAreaForBounds(b) };
   setPetBounds(clampBoundsToArea(anchor.area, {
-    x: anchor.right - width, y: anchor.bottom - height, width, height,
+    x: Math.round(anchor.centerX - width / 2), y: anchor.bottom - height, width, height,
   }));
   anchorY = win.getPosition()[1] - poseWindowDy;
 });
@@ -1255,14 +1296,32 @@ ipcMain.on('pet:watch-preset', async (_e, mode) => {
 });
 ipcMain.on('pet:ui-state', (_e, st) => {
   if (!st) return;
+  let dirtyTray = false;
   if (typeof st.locked === 'boolean') posLocked = st.locked;
   if (st.voiceMode === 'hold' || st.voiceMode === 'hands') voiceMode = st.voiceMode;
+  if (typeof st.cheekMode === 'string' && st.cheekMode !== cheekMode) {
+    cheekMode = st.cheekMode;
+    dirtyTray = true;
+  }
+  if (typeof st.cheekMuted === 'boolean' && st.cheekMuted !== cheekMuted) {
+    cheekMuted = st.cheekMuted;
+    dirtyTray = true;
+  }
   if (typeof st.form === 'string' && FORM_KEYS_ALL.includes(st.form) && st.form !== currentForm) {
     currentForm = st.form;
     launcherCfg.form = currentForm;
     writeLauncherCfg(launcherCfg);
-    refreshTrayMenu();   // 换装单选的勾选要跟上（含启动时从 localStorage 恢复的形态）
+    dirtyTray = true;
   }
+  const nextCheekSupported = typeof st.cheekSupported === 'boolean'
+    ? st.cheekSupported
+    : CHEEK_SUPPORTED_FORMS.has(currentForm);
+  if (nextCheekSupported !== cheekSupported) {
+    cheekSupported = nextCheekSupported;
+    if (!cheekSupported) cheekMode = 'off';
+    dirtyTray = true;
+  }
+  if (dirtyTray) refreshTrayMenu();   // 换装与脸颊互动模式/静音单选勾选同步
 });
 
 function moveToCorner() {
@@ -1570,7 +1629,7 @@ ipcMain.handle('pet:env', async () => {
 });
 
 ipcMain.on('pet:walk-to', (_e, payload) => {
-  if (!win) return;
+  if (!win || sizeAnchor) return;
   // 坐标保险丝（2026-10-11）：NaN / ±Infinity / 超出 int32 的值一律不放行。
   // 之前只挡了 NaN（`|| 0`）；一旦野值进来，setPosition 会抛
   // "conversion failure …" 把主进程打断弹框（桌宠看起来就"卡死"）。

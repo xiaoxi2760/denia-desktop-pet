@@ -1,3 +1,4 @@
+import { bustMotions } from './lib/BustMotions.js';
 // 娅娅桌面版 · 渲染层
 // 负责：加载 PMX、待机呼吸/眨眼/视线、被点有反应、把"她的矩形"报给主进程做鼠标穿透
 import * as THREE from 'three';
@@ -6,6 +7,9 @@ import { MMDPhysics } from './lib/examples/jsm/animation/MMDPhysics.js';
 import { OutlineEffect } from './lib/examples/jsm/effects/OutlineEffect.js';
 import { createCheekGesture } from './lib/CheekGesture.js';
 import { createSparseMorphController } from './lib/SparseMorphController.js';
+import { getCheekProfile, buildCheekMorphWhitelist } from './lib/cheek/profiles.js';
+import { createCheekReactionEngine } from './lib/cheek/CheekReactionEngine.js';
+import { createCheekSfx } from './lib/cheek/CheekSfx.js';
 
 const params = new URLSearchParams(location.search);
 const upperBodyView = params.get('view') !== 'full';
@@ -151,6 +155,8 @@ const outlineEffect = new OutlineEffect(renderer, {
 let mesh = null;
 let physics = null;          // 头发/裙摆/袖口的物理
 let bones = {};
+let bindPos = {};
+let bindRot = {};
 let morphs = { dict: {}, inf: [] };
 let sparseMorphController = null;
 let basePose = {};
@@ -460,6 +466,7 @@ function setPosture(name) {
       postureTarget = 'stand';
       window.__posture = 'stand';
       physics?.reset?.();
+      resetPhysicsSmooth();
       window.pet?.setWindowOffset?.(0);
       window.pet?.walkTo?.(x, window.screenY, 900);
       setTimeout(() => { if (postureTarget === 'stand') setPosture('lie'); }, 1000);
@@ -475,6 +482,7 @@ function setPosture(name) {
   postureTarget = want;
   window.__posture = postureTarget;
   physics?.reset?.();          // 换姿势时把物理状态归位，避免残留动量把她甩穿
+  resetPhysicsSmooth();
   // 有些姿势可以靠"窗口下移"来表现（windowDy；现在这几套都是 0，不再往下沉）
   if (window.pet?.setWindowOffset) {
     const dy = (POSTURES[postureTarget].windowDy || 0) * window.innerHeight;
@@ -515,6 +523,7 @@ function enterDrowsy(mode = 'auto') {
   postureTarget = 'drowsy';
   window.__posture = 'drowsy';
   physics?.reset?.();
+  resetPhysicsSmooth();
   window.pet?.setWindowOffset?.(0);
 }
 
@@ -542,8 +551,9 @@ function tickDrowsy() {
   const after = Number(window.__drowsyAfter ?? params.get('drowsyAfter') ?? 60);
   const idle = Number(window.__idleOverride ?? idleSeconds);
   if (!drowsy.on) {
-    const busy = behavior.mode === 'walking' || motionPlaying || state.composerOpen
-      || voicePlaying || performance.now() / 1000 < state.speakingUntil;
+    const busy = behavior.mode === 'walking' || motionPlaying || pmot.name || state.composerOpen
+      || voicePlaying || performance.now() / 1000 < state.speakingUntil
+      || cheekMode !== 'off' || !!lastCheekFrame?.isActive;
     if (idle >= after && !busy) enterDrowsy('auto');
   } else if (drowsy.mode === 'auto' && idle < 2) {
     exitDrowsy(true);                                          // 人回来了 → 一激灵
@@ -738,10 +748,72 @@ function setMorph(name, v) {
   return true;
 }
 
+const SPEAKING_LIP_MORPHS = new Set(['あ', 'い', 'う', 'え', 'お', '口', 'ああ']);
+const managedSymMorphs = new Set();
+function rebuildManagedSymMorphs(profile) {
+  managedSymMorphs.clear();
+  if (profile?.vertexSymbols?.list && profile?.morphs) {
+    for (const semKey of Object.keys(profile.vertexSymbols.list)) {
+      const pmxName = profile.morphs[semKey];
+      if (pmxName) managedSymMorphs.add(pmxName);
+    }
+  }
+  if (Array.isArray(profile?.symbolSpots)) {
+    for (const spot of profile.symbolSpots) {
+      if (spot) managedSymMorphs.add(spot);
+    }
+  }
+}
+let queuedCheekRoll = null;
+const cheekEngine = createCheekReactionEngine({
+  rng: () => {
+    if (queuedCheekRoll !== null) {
+      const v = queuedCheekRoll;
+      queuedCheekRoll = null;
+      return v;
+    }
+    return Math.random();
+  },
+});
+const cheekSfx = createCheekSfx({
+  baseUrl: viaProtocol ? 'denia://audio/cheek' : '/audio/cheek',
+  characterId: getCheekProfile(formKey)?.id || 'default',
+});
+let cheekProfile = getCheekProfile(formKey);
+rebuildManagedSymMorphs(cheekProfile);
+let lastCheekFrame = null;
+const cheekOwnedMorphs = new Set();
+
 function applyIdle(dt, t) {
   const breathe = Math.sin(t * 1.15);
   const sway = Math.sin(t * 0.42);
   const swaySlow = Math.sin(t * 0.27);
+
+  // 眨眼计时提前到脸颊反应引擎前更新，使自然眨眼能受揉捏/生气协调压制
+  if (t > state.blinkNext && state.blinkStart < 0) {
+    state.blinkStart = t;
+    state.blinkNext = t + 2.4 + Math.random() * 3.6;
+  }
+  if (state.blinkStart >= 0) {
+    const p = (t - state.blinkStart) / 0.14;
+    state.blink = p < 0.5 ? p * 2 : Math.max(0, 2 - p * 2);
+    if (p >= 1) {
+      state.blink = 0;
+      state.blinkStart = -1;
+      // 2026-11-15：偶尔连眨两下（22%），更像真人
+      if (state.blinkChain < 1 && Math.random() < 0.22) {
+        state.blinkChain = 1;
+        state.blinkNext = t + 0.28;
+      } else {
+        state.blinkChain = 0;
+      }
+    }
+  }
+
+  const cheekFrame = cheekProfile
+    ? cheekEngine.update({ dt, now: performance.now(), naturalBlink: state.blink })
+    : null;
+  lastCheekFrame = cheekFrame;
 
   applyPosture(dt);
 
@@ -751,14 +823,22 @@ function applyIdle(dt, t) {
   const idle = {
     上半身: { x: breathe * 0.012, y: 0, z: sway * 0.018 },
     上半身2: { x: 0, y: 0, z: sway * 0.012 },
-    首: { x: state.lookY * 0.08, y: swaySlow * 0.07 + state.lookX * 0.12, z: 0 },
-    頭: { x: 0, y: swaySlow * 0.05, z: 0 },
+    首: {
+      x: state.lookY * 0.08 + (cheekFrame?.headPose?.neck?.x || 0),
+      y: swaySlow * 0.07 + state.lookX * 0.12 + (cheekFrame?.headPose?.neck?.y || 0),
+      z: cheekFrame?.headPose?.neck?.z || 0,
+    },
+    頭: {
+      x: cheekFrame?.headPose?.head?.x || 0,
+      y: swaySlow * 0.05 + (cheekFrame?.headPose?.head?.y || 0),
+      z: cheekFrame?.headPose?.head?.z || 0,
+    },
     // 眼骨微转（2026-11-15）：视线原来只走 morph（贴图层面），加上両目的小幅真实转动，
     // 眼神更"活"。符号是按"lookX>0=往她右(屏左)"推的：屏左 = 绕 Y 负角；lookY>0=往下=绕 X 正角。
     // 幅度 0.22rad（≈12.6° 打满）；?eyebone=0 可关（万一哪个模型的目骨轴向不对）。
     両目: {
-      x: state.lookY * 0.22 * EYEBONE,
-      y: -state.lookX * 0.22 * EYEBONE,
+      x: (state.lookY * 0.22 + (cheekFrame?.headPose?.eye?.x || 0)) * EYEBONE,
+      y: (-state.lookX * 0.22 + (cheekFrame?.headPose?.eye?.y || 0)) * EYEBONE,
     },
     左腕: { x: 0, y: 0, z: waveLift },      // z 只用于"挥手"（VMD 动作里的招手），其余时候保持 0
     右腕: { x: 0, y: 0, z: -sway * 0.012 },
@@ -956,11 +1036,13 @@ function applyIdle(dt, t) {
       //    所以动作期间照旧暂停物理；袖子和裙子的"活"由动作文件里额外烘焙的
       //    腕捩/手捩（扭腕）和裙摆次级运动来体现。
       const movingNow = behavior.mode === 'walking' || motionPlaying || posing;
+      mesh.updateMatrixWorld(true);
       if (movingNow) {
         physics.reset?.();
+        resetPhysicsSmooth();
         physicsWasPaused = true;
       } else {
-        if (physicsWasPaused) { physics.reset?.(); physicsWasPaused = false; }
+        if (physicsWasPaused) { physics.reset?.(); resetPhysicsSmooth(); physicsWasPaused = false; }
       // 先记下动画姿态（位置 + 旋转）：物理算完后用旋转按 physicsBlend 掺回去，
       // 同时"位置"这份快照也是判断"这一帧物理有没有把骨头写飞"的判据
       snapshotPhysicsBones();
@@ -972,10 +1054,35 @@ function applyIdle(dt, t) {
       const blown = detectBlownPhysicsBones();
       if (blown) {
         recoverPhysics(blown);            // 骨骼已归位、刚体已重种，这一帧不再往里掺旋转
-      } else if (physicsBones.length && physicsBlend < 1) {
-        const k = 1 - Math.max(0.05, Math.min(1, physicsBlend));
-        for (let i = 0; i < physicsBones.length; i++) {
-          physicsBones[i].quaternion.slerp(physicsBeforeQ[i], k);
+      } else if (physicsBones.length) {
+        if (physicsBlend < 1) {
+          const k = 1 - Math.max(0.05, Math.min(1, physicsBlend));
+          for (let i = 0; i < physicsBones.length; i++) {
+            physicsBones[i].quaternion.slerp(physicsBeforeQ[i], k);
+            physicsBones[i].position.lerp(physicsBeforeP[i], k);
+          }
+        }
+        // 轻量本地低通平滑：彻底压平残余高频微颤，同时保留呼吸/转头时的顺滑飘动
+        const smoothAlpha = 1 - Math.exp(-Math.min(dt, 1 / 30) / PHYS_SMOOTH_TAU);
+        physicsSmoothP.length = physicsBones.length;
+        physicsSmoothQ.length = physicsBones.length;
+        if (!physicsSmoothReady) {
+          for (let i = 0; i < physicsBones.length; i++) {
+            const b = physicsBones[i];
+            (physicsSmoothP[i] || (physicsSmoothP[i] = new THREE.Vector3())).copy(b.position);
+            (physicsSmoothQ[i] || (physicsSmoothQ[i] = new THREE.Quaternion())).copy(b.quaternion);
+          }
+          physicsSmoothReady = true;
+        } else {
+          for (let i = 0; i < physicsBones.length; i++) {
+            const b = physicsBones[i];
+            const sp = physicsSmoothP[i] || (physicsSmoothP[i] = b.position.clone());
+            const sq = physicsSmoothQ[i] || (physicsSmoothQ[i] = b.quaternion.clone());
+            sp.lerp(b.position, smoothAlpha);
+            sq.slerp(b.quaternion, smoothAlpha);
+            b.position.copy(sp);
+            b.quaternion.copy(sq);
+          }
         }
       }
       }
@@ -985,27 +1092,11 @@ function applyIdle(dt, t) {
   }
   applyCameraPose(dt);
 
-  // 眨眼：随机间隔
-  if (t > state.blinkNext && state.blinkStart < 0) {
-    state.blinkStart = t;
-    state.blinkNext = t + 2.4 + Math.random() * 3.6;
-  }
-  if (state.blinkStart >= 0) {
-    const p = (t - state.blinkStart) / 0.14;
-    state.blink = p < 0.5 ? p * 2 : Math.max(0, 2 - p * 2);
-    if (p >= 1) {
-      state.blink = 0;
-      state.blinkStart = -1;
-      // 2026-11-15：偶尔连眨两下（22%），更像真人
-      if (state.blinkChain < 1 && Math.random() < 0.22) {
-        state.blinkChain = 1;
-        state.blinkNext = t + 0.28;
-      } else {
-        state.blinkChain = 0;
-      }
-    }
-  }
-  setMorph(M('まばたき'), state.blink);
+  // 眨眼与表情写入：若处于脸颊互动压制期，仅保留互动桥接眨眼值
+  const blinkVal = cheekFrame?.suppressBlink
+    ? (cheekFrame.blinkExtra || 0)
+    : Math.max(state.blink, cheekFrame?.blinkExtra || 0);
+  setMorph(M('まばたき'), blinkVal);
 
   // 姿势自带的"神态"（趴着：眼皮半垂）：平滑混入；眨眼时取两者里更大的那个
   const wantMorphs = (POSTURES[postureTarget] || POSTURES.stand).morphs || null;
@@ -1014,7 +1105,7 @@ function applyIdle(dt, t) {
     const target = Number(wantMorphs?.[k] || 0);
     POSTURE_MORPH[k] = (POSTURE_MORPH[k] || 0) + (target - (POSTURE_MORPH[k] || 0)) * Math.min(1, dt * 2);
     if (POSTURE_MORPH[k] < 0.002) { delete POSTURE_MORPH[k]; continue; }
-    if (k === 'まばたき') setMorph(k, Math.max(POSTURE_MORPH[k], state.blink));
+    if (k === 'まばたき') setMorph(k, Math.max(POSTURE_MORPH[k], blinkVal));
     else setMorph(k, POSTURE_MORPH[k]);
   }
 
@@ -1091,11 +1182,44 @@ function applyIdle(dt, t) {
   const handSmile = 0.68 * smoothstep(Math.min(1, laughPhase / 0.32))
     * smoothstep(Math.min(1, (1 - laughPhase) / 0.32));
   const mood = state.surprise > 0 ? 0 : Math.max(state.smile, handSmile);
-  setMorph(M('にこり'), mood);
-  setMorph(M('笑い'), mood * 0.75);
-  setMorph(M('照れ'), mood * 0.35);
+  const eyeSmileInstant = !!cheekProfile?.instantMorphs?.includes('eyeSmile');
+  const activeMouthSpeaking = voicePlaying || speaking;
+  setMorph(M('にこり'), cheekFrame?.isActive ? 0 : mood);
+  setMorph(M('笑い'), eyeSmileInstant ? (mood >= 0.75 ? 1 : 0) : mood * 0.75);
+  setMorph(M('照れ'), cheekFrame?.isActive ? 0 : mood * 0.35);
   setMorph(M('びっくり'), state.surprise);
-  setMorph(M('笑い目'), mood * 0.5);
+  setMorph(M('笑い目'), cheekFrame?.isActive ? 0 : mood * 0.5);
+
+  if (cheekFrame?.isActive) {
+    const nextMorphs = cheekFrame.pmxMorphs || {};
+    for (const oldName of cheekOwnedMorphs) {
+      if (!(oldName in nextMorphs)) {
+        if (!activeMouthSpeaking || !SPEAKING_LIP_MORPHS.has(oldName)) setMorph(oldName, 0);
+        cheekOwnedMorphs.delete(oldName);
+      }
+    }
+    for (const [pmxName, val] of Object.entries(nextMorphs)) {
+      if (managedSymMorphs.has(pmxName)) continue;
+      if (activeMouthSpeaking && SPEAKING_LIP_MORPHS.has(pmxName)) continue;
+      setMorph(pmxName, val);
+      cheekOwnedMorphs.add(pmxName);
+    }
+  } else if (cheekOwnedMorphs.size > 0) {
+    for (const oldName of cheekOwnedMorphs) {
+      if (!activeMouthSpeaking || !SPEAKING_LIP_MORPHS.has(oldName)) setMorph(oldName, 0);
+    }
+    cheekOwnedMorphs.clear();
+  }
+
+  const symRes = cheekGesture?.setSymbol?.(cheekFrame?.symbol || null);
+  for (const name of managedSymMorphs) {
+    setMorph(name, name === symRes?.activeMorphName || name === symRes?.activeSpotMorph ? 1 : 0);
+  }
+  cheekGesture?.setBlush?.(cheekFrame?.blush || null);
+  if (cheekFrame) {
+    if (cheekFrame.sfxEvents?.length) cheekSfx.handleEvents(cheekFrame.sfxEvents);
+    cheekSfx.updateContinuous(cheekFrame.sfxContinuous, dt);
+  }
 
   state.surprise = Math.max(0, state.surprise - dt * 1.6);
   state.jump = Math.max(0, state.jump - dt * bodyHeight * 0.06);
@@ -1545,7 +1669,7 @@ function tickIdleAction(dt, t) {
 // ③ 幅度全部对照过现有安全包线（STANCES/GESTURES 已验证不会把裙子/刚体弄炸）。
 // ④ 触发：托盘「程序动作」子菜单（procedural-motions.json）→ pmotion:<name>；
 //    待机小动作调度也会低频随机挑一个；被戳 30% 打招呼；连线成功打招呼。
-const PMOTIONS = {
+const PMOTIONS = upperBodyView ? bustMotions : {
   // 2026-11-15 v2：全部按 motion-analysis-20261115 的实测数据重写。
   // ① 真实 MMD 动作的关键帧是"线性 + 密集（3-4 帧一格）"，缓出布局负责自然感——
   //    所以插值改回线性（evalPmTrack），键位密集。
@@ -1554,15 +1678,7 @@ const PMOTIONS = {
   // ③ idle-sway 实测振幅比：首2.86°:頭1.72°(0.6×):腕±1.72°镜像:上半身1.26°:上半身2 0.8°。
   // ④ 弧度换算：11.5°=0.20，51.6°=0.90，65.9°=1.15，5.7°=0.10，2.9°=0.05，2.86°=0.05。
   // 半身挥手：上臂靠近躯干，前臂先抬到肩旁，手腕再左右摆两下。
-  greeting: upperBodyView ? {
-    label: '打招呼', dur: 2.9,
-    tracks: {
-      右腕: [[0,0,0,0], [.13,-.26,.18,-.06], [.29,-.64,.34,-.18], [.72,-.64,.34,-.18], [.88,-.29,.16,-.08], [1,0,0,0]],
-      右ひじ: [[0,0,0,0], [.14,-.58,-.12,.35], [.29,-1.85,-.36,1.4], [.72,-1.85,-.36,1.4], [.88,-.73,-.12,.54], [1,0,0,0]],
-      右手首: [[0,0,0,0], [.30,-.2,.18,-.25], [.40,-.24,-.12,.36], [.51,-.2,.18,-.31], [.62,-.24,-.12,.32], [.72,-.2,.12,-.13], [1,0,0,0]],
-      首: [[0,0,0,0], [.25,-.03,.08,.09], [.68,.02,.06,.08], [1,0,0,0]],
-    },
-  } : {
+  greeting: {
     label: '打招呼', dur: 3.0,
     // 抬臂（缓出密集键，角度在 z 槽）→ hold 期间肘 1Hz 摆动（真实 wave 引擎）→ 收臂缓出
     tracks: {
@@ -1687,6 +1803,7 @@ function tickProcedural(dt) {
   pmot.t += dt;
   const p = pmot.t / def.dur;
   if (p >= 1) { pmot.name = null; return null; }
+  if (def.pose) return def.pose(p);
   const out = {};
   for (const [bone, track] of Object.entries(def.tracks)) {
     const v = evalPmTrack(track, p);
@@ -1851,7 +1968,17 @@ const rec = { active: false, mr: null, stream: null, chunks: [], t0: 0 };
 let posLocked = false;
 try { posLocked = localStorage.getItem('posLocked') === '1'; } catch { /* 忽略 */ }
 function getVoiceMode() { try { return localStorage.getItem('voiceMode') === 'hands' ? 'hands' : 'hold'; } catch { return 'hold'; } }
-function reportUiState() { window.pet?.uiState?.({ locked: posLocked, voiceMode: getVoiceMode(), form: formKey }); }
+let cheekMode = 'off', cheekGesture = null, cheekPointer = null;
+function reportUiState() {
+  window.pet?.uiState?.({
+    locked: posLocked,
+    voiceMode: getVoiceMode(),
+    form: formKey,
+    cheekMode,
+    cheekSupported: Boolean(cheekProfile && cheekGesture),
+    cheekMuted: cheekSfx.isMuted(),
+  });
+}
 reportUiState();
 const hf = { on: false, stream: null, ctx: null, analyser: null, mr: null, chunks: [], speech: false, lastVoice: 0, t0: 0, timer: null, floor: 0.008, level: 0 };
 
@@ -2070,6 +2197,7 @@ if (micBtn) {
 const sizeCtl = document.getElementById('sizeCtl');
 const sizeRange = document.getElementById('sizeRange');
 let sizePointer = null;
+let sizeDragGeneration = 0;
 let sizeRequest = 0;
 async function syncSizeRange() {
   const request = ++sizeRequest;
@@ -2084,23 +2212,62 @@ function sizeCtlShow(on) {
   sizeCtl.classList.toggle('show', on);
   if (on) syncSizeRange();
 }
+// Snapshot the track in screen coordinates; resizing the window changes clientX.
+let sizeTrack = null;
+function placeSizeControl() {
+  if (!sizeTrack) return;
+  sizeCtl.style.left = Math.max(0, Math.min(innerWidth - sizeTrack.width, sizeTrack.left - window.screenX)) + 'px';
+  sizeCtl.style.right = 'auto';
+  sizeCtl.style.top = Math.max(0, Math.min(innerHeight - sizeTrack.height, sizeTrack.top - window.screenY)) + 'px';
+  sizeCtl.style.bottom = 'auto';
+}
+function sizeAtPointer(e) {
+  if (sizePointer !== e.pointerId) return;
+  const fraction = Math.min(1, Math.max(0, (e.screenX - sizeTrack.start) / sizeTrack.travel));
+  const next = Math.round(sizeTrack.min + fraction * (sizeTrack.max - sizeTrack.min));
+  if (next === sizeRange.valueAsNumber) return;
+  sizeRange.valueAsNumber = next;
+  window.pet?.sizeWidth?.(next);
+}
 sizeRange.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || sizePointer !== null) return;
+  e.preventDefault();
+  sizeRange.focus({ preventScroll: true });
+  const bounds = sizeCtl.getBoundingClientRect();
+  const track = sizeRange.getBoundingClientRect();
+  const screenLeft = e.screenX - e.clientX;
+  sizeTrack = { left: screenLeft + bounds.left, top: e.screenY - e.clientY + bounds.top,
+    width: bounds.width, height: bounds.height, start: screenLeft + track.left + 8,
+    travel: Math.max(1, track.width - 16), min: Number(sizeRange.min), max: Number(sizeRange.max) };
   sizePointer = e.pointerId;
+  sizeDragGeneration++;
+  behavior.mode = 'idle';
+  behavior.pendingDecision = null;
+  behavior.timer = Math.max(behavior.timer, 5);
   sizeRange.setPointerCapture(e.pointerId);
   window.pet?.sizing?.(true);
+  sizeAtPointer(e);
 });
-sizeRange.addEventListener('input', () => window.pet?.sizeWidth?.(sizeRange.valueAsNumber));
-function finishSizeDrag() {
-  if (sizePointer === null) return;
+sizeRange.addEventListener('pointermove', sizeAtPointer);
+sizeRange.addEventListener('input', () => {
+  if (sizePointer === null) window.pet?.sizeWidth?.(sizeRange.valueAsNumber);
+});
+function finishSizeDrag(event) {
+  if (sizePointer === null || (event.pointerId !== undefined && event.pointerId !== sizePointer)) return;
+  if (event.type === 'pointerup') sizeAtPointer(event);
   sizePointer = null;
+  sizeTrack = null;
+  for (const prop of ['left','right','top','bottom']) sizeCtl.style.removeProperty(prop);
   window.pet?.sizing?.(false);
   syncSizeRange();
 }
+sizeRange.addEventListener('pointerup', finishSizeDrag);
 sizeRange.addEventListener('lostpointercapture', finishSizeDrag);
 sizeRange.addEventListener('pointercancel', finishSizeDrag);
 window.addEventListener('blur', finishSizeDrag);
 window.addEventListener('resize', () => {
-  if (sizePointer === null && sizeCtl.classList.contains('show')) syncSizeRange();
+  if (sizeTrack) placeSizeControl();
+  else if (sizeCtl.classList.contains('show')) syncSizeRange();
 });
 
 // ── 锁定位置（防误拖，2026-10-11 用户点单）──────────────────────────
@@ -2138,21 +2305,48 @@ function startWatch(mode) {
 }
 
 // ── 鼠标交互（窗口默认穿透，只有指向她时才接管）─────────────────────
-let cheekMode = 'off', cheekGesture, cheekPointer = null;
 let beatGame = null, beatAudio;
 function changeCheekMode(mode) {
-  stopCheek();
+  if (mode === 'mute:toggle') {
+    const muted = cheekSfx.toggleMuted();
+    reportUiState();
+    say(muted ? '（脸颊互动音效已静音）' : '（脸颊互动音效已开启）', 2.5);
+    return;
+  }
+  cancelCheek('mode-change');
   beatGame = null;
-  cheekMode = cheekGesture ? mode : 'off';
-  if (cheekMode === 'rhythm') {
-    beatGame = { next: performance.now() + 1200, count: 0, hits: 0, tapped: true };
-    say('跟着拍子点脸颊，或按空格 · 共 12 拍', 2);
-  } else if (mode !== 'off') say(cheekGesture ? '点住脸颊试试～  Esc 退出' : '这套造型还没有适配脸颊互动。', 3);
+  if (mode === 'rhythm') {
+    cheekMode = 'off';
+    reportUiState();
+    say('音游模式暂未开放～', 2.5);
+    return;
+  }
+  const cheekAvailable = Boolean(cheekProfile && cheekGesture);
+  cheekMode = cheekAvailable ? mode : 'off';
+  if (cheekMode !== 'off' && behavior.mode === 'walking') {
+    behavior.mode = 'idle';
+    window.pet?.walkStop?.();
+  }
+  reportUiState();
+  if (mode !== 'off') say(cheekAvailable ? '点住脸颊试试～  Esc 退出' : '这套造型还没有适配脸颊互动。', 3);
 }
-function stopCheek() {
-  cheekGesture?.release();
+function releaseCheek() {
   if (cheekPointer !== null && canvas.hasPointerCapture(cheekPointer)) canvas.releasePointerCapture(cheekPointer);
   cheekPointer = null;
+  const rel = cheekGesture?.release?.();
+  if (cheekProfile) cheekEngine.release({ now: performance.now(), releaseStrength: rel?.releaseStrength });
+}
+function cancelCheek(reason = 'cancel') {
+  if (cheekPointer !== null && canvas.hasPointerCapture(cheekPointer)) canvas.releasePointerCapture(cheekPointer);
+  cheekPointer = null;
+  cheekGesture?.cancel?.();
+  cheekEngine.cancel(reason);
+  cheekSfx.stopContinuous();
+  for (const oldName of cheekOwnedMorphs) {
+    setMorph(oldName, 0);
+  }
+  cheekOwnedMorphs.clear();
+  lastCheekFrame = null;
 }
 function beatTap() {
   if (!beatGame || beatGame.tapped || Math.abs(performance.now() - (beatGame.next - 720)) > 240) return;
@@ -2192,18 +2386,43 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || cheekPointer !== null) return;
   idleSeconds = 0;
   if (drowsy.on) exitDrowsy(false);
-  if (cheekMode !== 'off' && cheekGesture?.press(e, cheekMode)) {
-    cheekPointer = e.pointerId;
-    canvas.setPointerCapture(e.pointerId);
-    state.smile = .55;
-    beatTap();
-    return;
+  if (cheekMode !== 'off') {
+    const hit = cheekGesture?.press(e, cheekMode);
+    if (hit) {
+      cheekPointer = e.pointerId;
+      canvas.setPointerCapture(e.pointerId);
+      cheekSfx.unlock();
+      if (cheekProfile) {
+        cheekEngine.press({
+          mode: cheekMode,
+          side: hit.side,
+          grabY: hit.grabY,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          now: performance.now(),
+        });
+      }
+      beatTap();
+      return;
+    }
   }
   pointerDownAt = { x: e.clientX, y: e.clientY };
   dragging = false;
 });
 canvas.addEventListener('pointermove', (e) => {
-  if (cheekPointer === e.pointerId) { cheekGesture.move(e); return; }
+  if (cheekPointer === e.pointerId) {
+    const mv = cheekGesture?.move(e);
+    if (mv && cheekProfile) {
+      cheekEngine.move({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pullStrength: mv.pullStrength,
+        pullNormY: mv.pullNormY,
+        grabY: mv.grabY,
+      });
+    }
+    return;
+  }
   if (!pointerDownAt) return;
   if (posLocked) return;                 // 锁定位置：拖不动（2026-10-11 用户点单）
   if (!dragging && Math.hypot(e.clientX - pointerDownAt.x, e.clientY - pointerDownAt.y) > 6) {
@@ -2212,7 +2431,7 @@ canvas.addEventListener('pointermove', (e) => {
   }
 });
 canvas.addEventListener('pointerup', (e) => {
-  if (cheekPointer === e.pointerId) { stopCheek(); return; }
+  if (cheekPointer === e.pointerId) { releaseCheek(); return; }
   if (dragging) {
     window.pet?.dragEnd();
   } else if (pointerDownAt && cheekMode === 'off') {
@@ -2228,11 +2447,19 @@ canvas.addEventListener('pointerup', (e) => {
   pointerDownAt = null;
   dragging = false;
 });
+canvas.addEventListener('lostpointercapture', (e) => {
+  if (cheekPointer === e.pointerId) cancelCheek('lostpointercapture');
+});
 // ⚠️ 兜底：鼠标在她窗口外面松开 / 指针被系统取消 / 窗口失焦时，画布收不到 pointerup，
 //    主进程会一直以为"还在拖拽"，于是每 16ms 按旧偏移钉住窗口 —— 实测能把她钉到屏幕外面
 //    （y=−784，看着就像"坐/趴/蹲沉下去了"）。这几个监听专门用来收尾。
 const endDragSafely = (e) => {
-  if (e.pointerId === undefined || e.pointerId === cheekPointer) stopCheek();
+  if (e.pointerId === undefined || e.pointerId === cheekPointer) {
+    if (e.type === 'pointerup' && cheekPointer !== null) releaseCheek();
+    else if (e.type !== 'pointerup' && (cheekPointer !== null || cheekEngine.hasPendingState() || lastCheekFrame?.isActive)) {
+      cancelCheek(e.type || 'blur');
+    }
+  }
   pointerDownAt = null;
   if (!dragging) return;
   dragging = false;
@@ -2473,7 +2700,12 @@ function tick() {
   }
   window.__mouth = Number(mouthValue.toFixed(3));
   window.__voicePlaying = voicePlaying;
+  const posAttr = mesh?.geometry?.attributes?.position;
+  const posVerBeforeCheek = posAttr ? posAttr.version : 0;
   cheekGesture?.apply(dt);
+  if (posAttr && posAttr.version !== posVerBeforeCheek) {
+    window.__posNeedsUpdateCount = (window.__posNeedsUpdateCount || 0) + 1;
+  }
   if (OUTLINE_ON) outlineEffect.render(scene, camera);   // 正常渲染 + 描边 pass（背面外扩）
   else renderer.render(scene, camera);
   cheekGesture?.restore();
@@ -2493,15 +2725,21 @@ function tick() {
 const DANIA_MORPHS = ['まばたき', 'left', 'right', 'up', 'down',
   'あ', 'い', 'う', 'え', 'お', '口', 'にこり', '笑い', '照れ', 'びっくり', '笑い目'];
 const MORPH_ALLOW_BY_FORM = {
-  red: DANIA_MORPHS, blue: DANIA_MORPHS, solar5: DANIA_MORPHS, white: DANIA_MORPHS,
-  // 爱弥斯与达妮娅同一作者管线：16 个表情名逐码点全同名（体检 verify.mjs 实测 16/16），直接复用
+  red: buildCheekMorphWhitelist(DANIA_MORPHS, 'red'),
+  blue: buildCheekMorphWhitelist(DANIA_MORPHS, 'blue'),
+  solar5: buildCheekMorphWhitelist(DANIA_MORPHS, 'solar5'),
+  white: buildCheekMorphWhitelist(DANIA_MORPHS, 'white'),
+  // 爱弥斯与达妮娅同一作者管线：16 个表情名逐码点全同名（阶段四先保持仅盘点）
   aimisi: DANIA_MORPHS,
-  // 西格莉卡 6 个名字不同（体检 sigrid-report.json）：视线首字母大写、口型主控叫「ああ」
-  //（本模型无「口」）、笑眼带 ASCII 加号；第 16 位补单眼眨眼 ウィンク２（备将来用）
-  sigrid: ['まばたき', 'Left', 'Right', 'Up', 'Down',
-    'あ', 'い', 'う', 'え', 'お', 'ああ', 'にこり', '照れ', 'びっくり', '笑い目+', 'ウィンク２'],
-  // 莉莉三套（1.05/护士服/黑丝裤袜）16 个表情名与达妮娅全同名（体检 16/16），直接复用
-  lily: DANIA_MORPHS, lily_nurse: DANIA_MORPHS, lily_tights: DANIA_MORPHS,
+  // 西格莉卡：16 个基础表情 + 原生脸颊互动表情与 Facial 顶点符号（#/汗/はちゅ）
+  sigrid: buildCheekMorphWhitelist([
+    'まばたき', 'Left', 'Right', 'Up', 'Down',
+    'あ', 'い', 'う', 'え', 'お', 'ああ', 'にこり', '照れ', 'びっくり', '笑い目+', 'ウィンク２',
+  ], 'sigrid'),
+  // 莉莉三套（1.05/护士服/黑丝裤袜）：含原生脸颊互动表情与 emo43 顶点符号
+  lily: buildCheekMorphWhitelist(DANIA_MORPHS, 'lily'),
+  lily_nurse: buildCheekMorphWhitelist(DANIA_MORPHS, 'lily_nurse'),
+  lily_tights: buildCheekMorphWhitelist(DANIA_MORPHS, 'lily_tights'),
 };
 
 // 驱动逻辑用"角色中立名"（达妮娅名）调用，M() 按当前形态映射成实际名：
@@ -2567,9 +2805,11 @@ async function switchModel(key) {
 function installModel(next, loaded) {
     const first = !mesh;
     if (mesh) {
-      stopCheek();
+      cancelCheek('model-switch');
+      cheekGesture = null;
       beatGame = null;
       cheekMode = 'off';
+      cheekOwnedMorphs.clear();
       mixer?.stopAllAction();
       mixer?.uncacheRoot(mesh);
       mixer = null;
@@ -2790,7 +3030,13 @@ function installModel(next, loaded) {
       }
       window.__sleeveFixCount = fixedVerts;
     }
+    cheekProfile = getCheekProfile(next);
+    rebuildManagedSymMorphs(cheekProfile);
+    if (cheekProfile) cheekEngine.setProfile(cheekProfile);
+    else cheekEngine.cancel('no-profile');
+    void cheekSfx.setCharacter(cheekProfile?.id || 'default');
     morphs = { dict: mesh.morphTargetDictionary || {}, inf: mesh.morphTargetInfluences || [] };
+    cheekGesture = cheekProfile ? createCheekGesture(mesh, camera, canvas, cheekProfile) : null;
     if (params.get('morph') !== 'dense') sparseMorphController = createSparseMorphController(mesh);
     window.__sparseMorphStats = sparseMorphController?.stats || { mode: 'dense' };
     window.__sparseMorphUpdate = () => sparseMorphController?.update();
@@ -2809,7 +3055,13 @@ function installModel(next, loaded) {
 
     // ── 内存优化（2026-10-15）：剥离未使用的 morph
     // （morph 白名单已在 MMDLoader 侧前置过滤，这里不再做后置裁剪。）
-    for (const b of mesh.skeleton?.bones ?? []) bones[b.name] = b;
+    bindPos = {};
+    bindRot = {};
+    for (const b of mesh.skeleton?.bones ?? []) {
+      bones[b.name] = b;
+      bindPos[b.name] = b.position.clone();
+      bindRot[b.name] = b.quaternion.clone();
+    }
     // 手臂自然下垂一点（默认是 A 字站姿，收一点更像站在桌边）
     // 手臂放下多少（度）：模型原始是 A 字张开，放下来更像"站在旁边陪着"。
     // 2026-10-10 用 Blender 重新量过权重：手臂转到 24° 时**裙摆材质 12218 个顶点位移为 0**，
@@ -2828,7 +3080,6 @@ function installModel(next, loaded) {
     }
     basePose = { centreY: basePos['センター']?.y ?? 0 };
     if (first && params.get('pose')) setPosture(params.get('pose'));
-    cheekGesture = createCheekGesture(mesh, camera, canvas);
     window.__mesh = mesh;          // 调试用
     window.__camera = camera;      // 调试用（量姿势在屏幕上的实际范围）
 
@@ -2962,6 +3213,61 @@ window.__voiceTest = async (url) => {
   const wav = await blobToWav16k(blob);
   return await window.pet.asr(wav);
 };
+window.__cheekDebug = {
+  getMode: () => cheekMode,
+  setMode: (m) => changeCheekMode(m),
+  switchForm: (k) => switchModel(k),
+  getState: () => ({
+    mode: cheekMode,
+    supported: Boolean(cheekProfile && cheekGesture),
+    muted: cheekSfx.isMuted(),
+    profile: cheekProfile?.id || null,
+    formKey,
+    activeSymbol: lastCheekFrame?.symbol?.key || null,
+    posNeedsUpdateCount: window.__posNeedsUpdateCount || 0,
+    engine: cheekEngine.getDebugState(),
+    frame: lastCheekFrame,
+    gesture: cheekGesture?.getDebugState?.() || null,
+    sfx: cheekSfx.getDebugState(),
+  }),
+  setNextRoll: (v) => { queuedCheekRoll = v; },
+  resetUploadCount: () => { window.__posNeedsUpdateCount = 0; },
+  projectCheek: (side = 1) => {
+    if (!mesh || !cheekGesture) return null;
+    const g = cheekGesture.getDebugState();
+    const geom = mesh.geometry;
+    const pos = geom.attributes.position;
+    const idx = geom.index;
+    const targetX = g.middle + (side >= 0 ? 1 : -1) * g.width * 0.27;
+    const targetY = g.eyeFloor - g.width * 0.16;
+    let bestVi = -1;
+    let bestDist = Infinity;
+    const tmp = new THREE.Vector3();
+    for (const grp of geom.groups) {
+      const m = mesh.material[grp.materialIndex];
+      if (!m || !/^(?:face_?\d*|顔|脸|臉)$/i.test(m.name)) continue;
+      for (let i = grp.start; i < grp.start + grp.count; i++) {
+        const vi = idx.getX(i);
+        tmp.fromBufferAttribute(pos, vi);
+        if (tmp.z <= 0) continue;
+        const d = (tmp.x - targetX) ** 2 + (tmp.y - targetY) ** 2;
+        if (d < bestDist) { bestDist = d; bestVi = vi; }
+      }
+    }
+    if (bestVi < 0) return null;
+    mesh.updateMatrixWorld(true);
+    tmp.fromBufferAttribute(pos, bestVi);
+    mesh.applyBoneTransform(bestVi, tmp);
+    tmp.applyMatrix4(mesh.matrixWorld);
+    tmp.project(camera);
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: r.left + (tmp.x * 0.5 + 0.5) * r.width,
+      y: r.top + (0.5 - tmp.y * 0.5) * r.height,
+      vi: bestVi,
+    };
+  },
+};
 
 // ── VMD 动作播放（把 .vmd 丢进 E:\denia-desktop\motions\ 就能用）──────
 let mixer = null;
@@ -3015,6 +3321,11 @@ const PHYS_BONE_POS_LIMIT = () => Math.max(2, bodyHeight * 0.5);   // 相对"模
 const PHYS_BONE_ROT_LIMIT = 170;
 const physicsBeforeP = [];        // 复用缓冲：物理前的骨骼位置
 const physicsBeforeQ = [];        // 复用缓冲：物理前的骨骼旋转
+const physicsSmoothP = [];        // 复用缓冲：低通平滑后的骨骼位置
+const physicsSmoothQ = [];        // 复用缓冲：低通平滑后的骨骼旋转
+let physicsSmoothReady = false;
+const PHYS_SMOOTH_TAU = 0.032;    // 32ms 低通时间常数：滤除 30Hz 求解微抖、保留 1~3Hz 自然飘动
+function resetPhysicsSmooth() { physicsSmoothReady = false; }
 let physicsRecoveries = 0;        // 累计救援次数
 let physicsRebuilds = 0;          // 累计重建物理世界次数
 let physicsFallbackOff = false;   // 是不是已经放弃物理、回落 off
@@ -3107,6 +3418,7 @@ function resetPhysicsInPlace() {
   mesh?.updateMatrixWorld(true);   // reset() 是拿骨骼的 matrixWorld 种刚体的，不刷新就把坏值原样种回去
   physics?.reset?.();
   calmPhysicsBodies();
+  resetPhysicsSmooth();
 }
 
 // ── Ammo 世界的创建与释放 ─────────────────────────────────────────
@@ -3231,7 +3543,7 @@ function maybeRetryPhysics() {
   setPhysicsMode('safe');
 }
 
-const PHYS_SAFE_OFF = /披风|袖|リボン|缎带|结|链子|发带|小辫子/;
+const PHYS_SAFE_OFF = /披风|袖|リボン|缎带|结|链子|发带|小辫子|香水瓶|头花|后带子|小挂饰/;
 const PHYS_SKIRT_ONLY = /^(?!スカート)/;
 
 function setPhysicsMode(mode) {
@@ -3249,37 +3561,92 @@ function setPhysicsMode(mode) {
   disposePhysics(physics);          // 先整套放掉旧世界（不释放的话切几次就 abort(OOM)）
   physics = null;
   physicsBones = [];
+  resetPhysicsSmooth();
   const mmd = mesh.geometry.userData.MMD || {};
   const raw = mmd.rigidBodies || [];
   const joints = mmd.constraints || [];
-  const bones = mesh.skeleton?.bones || [];
+  const skelBones = mesh.skeleton?.bones || [];
   if (mode === 'off') {
     window.__physicsObj = null;          // 调试/自检用（注入冲量复现"写飞"就是靠它）
     window.__physics = { mode, dynamic: 0 };
     return;
   }
   const test = mode === 'full' ? null : (mode === 'skirt' ? PHYS_SKIRT_ONLY : PHYS_SAFE_OFF);
-  const bodies = test ? raw.map((b) => {
-    const name = bones[b.boneIndex]?.name || '';
-    return test.test(name) ? { ...b, type: 0 } : b;
-  }) : raw;
+  const bodies = raw.map((b) => {
+    const boneName = skelBones[b.boneIndex]?.name || b.name || '';
+    // 被 safe/skirt 模式禁用的动态部件改为 kinematic 并清零碰撞掩码，避免成为卡在布料里的静止碰撞体
+    if (test && b.type !== 0 && test.test(boneName)) {
+      return { ...b, type: 0, groupTarget: 0 };
+    }
+    if (b.type === 0) return b;
+    const nb = {
+      ...b,
+      // 避免 0.001 等极小质量造成 1000:1 质量比抖动；Bullet 中 damping=1.0 会每步 pow(0,dt)=0 抹零速度，封顶 0.97 保留顺滑惯性
+      weight: b.weight > 0 ? Math.max(0.02, b.weight) : b.weight,
+      positionDamping: Math.min(0.97, b.positionDamping),
+      rotationDamping: Math.min(0.97, b.rotationDamping),
+    };
+    // 莉莉头纱/toujin 与发束、以及左辫(g5)与侧发(g1)在静止态存在穿插，隔离跨层互撞并抬高头纱低阻尼
+    if (lilyForm) {
+      if (/头纱|toujin/.test(boneName)) {
+        nb.groupTarget = nb.groupTarget & ~((1 << 1) | (1 << 5));
+        nb.positionDamping = Math.min(0.97, Math.max(0.88, nb.positionDamping));
+        nb.rotationDamping = Math.min(0.97, Math.max(0.94, nb.rotationDamping));
+      } else if (nb.groupIndex === 5 && /Hair/.test(boneName)) {
+        nb.groupTarget = nb.groupTarget & ~(1 << 1);
+      }
+    }
+    return nb;
+  });
+  // 清理锁死轴上的高刚度弹簧（如 Bone_Hair001_M 在 tl=[0..0] 上带 sp=10000），避免弹簧与硬限位互殴
+  const sanitizedJoints = joints.map((c) => {
+    let changed = false;
+    const sp = c.springPosition.slice();
+    const sr = c.springRotation.slice();
+    for (let i = 0; i < 3; i++) {
+      if (sp[i] !== 0 && c.translationLimitation1[i] === c.translationLimitation2[i]) { sp[i] = 0; changed = true; }
+      if (sr[i] !== 0 && c.rotationLimitation1[i] === c.rotationLimitation2[i]) { sr[i] = 0; changed = true; }
+    }
+    return changed ? { ...c, springPosition: sp, springRotation: sr } : c;
+  });
+  // 在 Bind Pose 下创建 MMDPhysics：约束锚点取 PMX 原始 Bind Pose 坐标，若在 armDrop/站姿下构造会导致约束自带杠杆臂拉扯。
+  const savedPose = [];
+  for (const [name, b] of Object.entries(bones)) {
+    savedPose.push([b, b.position.clone(), b.quaternion.clone()]);
+    if (bindPos[name]) b.position.copy(bindPos[name]);
+    if (bindRot[name]) b.quaternion.copy(bindRot[name]);
+  }
+  mesh.updateMatrixWorld(true);
   try {
     physicsWorldParts = createPhysicsWorldParts();
-    physics = new MMDPhysics(mesh, bodies, joints, {
-      unitStep: 1 / 65, maxStepNum: 3, world: physicsWorldParts.world,
+    physics = new MMDPhysics(mesh, bodies, sanitizedJoints, {
+      unitStep: 1 / 120, maxStepNum: 4, world: physicsWorldParts.world,
     });
     physics.setGravity?.(physics.gravity);   // 自带重力和模块内部建世界时一致：(0, -98, 0)
+    // Bullet 求解器抗抖配置：开启 splitImpulse（穿透修正不再注入虚假速度）+ 24 次迭代 + 适度软化约束限位
+    const solverInfo = physics.world?.getSolverInfo?.();
+    solverInfo?.set_m_numIterations?.(24);
+    solverInfo?.set_m_splitImpulse?.(1);
+    solverInfo?.set_m_splitImpulsePenetrationThreshold?.(-0.02);
+    for (const c of (physics.constraints || [])) {
+      const con = c?.constraint;
+      if (!con?.setParam) continue;
+      for (let i = 0; i < 6; i++) {
+        con.setParam(2, 0.2, i);   // BT_CONSTRAINT_STOP_ERP
+        con.setParam(3, 0.02, i);  // BT_CONSTRAINT_CFM
+        con.setParam(4, 0.02, i);  // BT_CONSTRAINT_STOP_CFM
+      }
+    }
     window.__physicsObj = physics;       // 调试/自检用
-    physics.reset?.();
     // 记下"哪些骨骼是物理驱动的"——每帧把它往动画姿态拉回一点，限制摆幅
     const seen = new Set();
     for (const b of bodies) {
       if (b.type === 0 || b.boneIndex === undefined || b.boneIndex < 0) continue;
-      const bone = bones[b.boneIndex];
+      const bone = skelBones[b.boneIndex];
       if (bone && !seen.has(bone)) { seen.add(bone); physicsBones.push(bone); }
     }
     window.__physics = {
-      mode, rigidBodies: bodies.length, constraints: joints.length,
+      mode, rigidBodies: bodies.length, constraints: sanitizedJoints.length,
       dynamic: bodies.filter((b) => b.type !== 0).length,
       blend: physicsBlend, bones: physicsBones.length,
     };
@@ -3287,6 +3654,17 @@ function setPhysicsMode(mode) {
   } catch (e) {
     lastPhysicsError = String(e?.message || e);
     window.__physicsError = lastPhysicsError;
+  } finally {
+    for (const [b, p, q] of savedPose) {
+      b.position.copy(p);
+      b.quaternion.copy(q);
+    }
+    mesh.updateMatrixWorld(true);
+    if (physics) {
+      physics.reset?.();
+      calmPhysicsBodies();
+    }
+    resetPhysicsSmooth();
   }
 }
 
@@ -3762,9 +4140,10 @@ function standY() {
 }
 
 async function startWalk() {
-  if (!behavior.free || motionPlaying || posLocked) return;   // 锁定时她也不自己溜达
+  if (sizePointer !== null || !behavior.free || motionPlaying || posLocked || cheekMode !== 'off' || lastCheekFrame?.isActive) return;   // 锁定位置或脸颊互动期间不溜达
+  const generation = sizeDragGeneration;
   const env = await (window.pet?.env ? window.pet.env() : refreshScreen(true));
-  if (!env?.bounds) return;
+  if (generation !== sizeDragGeneration || !env?.bounds) return;
   behavior.screen = { workArea: env.workArea, bounds: env.bounds };
   behavior.screenAt = performance.now();
   const decision = decideDestination(env);
@@ -3969,7 +4348,8 @@ window.__decisions = decisionLog;
 window.__decide = decideDestination;
 
 function tickBehavior(dt) {
-  if (!behavior.free || !mesh || state.composerOpen) return;
+  if (sizePointer !== null || !behavior.free || !mesh || state.composerOpen) return;
+  if (cheekMode !== 'off' || lastCheekFrame?.isActive) return;
   if (drowsy.on) return;                    // 困着就不乱走了（醒了再恢复溜达）
   if (behavior.mode === 'walking') {
     if (performance.now() >= behavior.walkEndsAt) {

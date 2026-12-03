@@ -919,10 +919,30 @@ class GeometryBuilder {
 		const morphFilter = morphWhitelist ? new Set( morphWhitelist ) : null;
 		const sourceMorphCount = data.metadata.morphCount;
 		let generatedMorphCount = 0;
+		const uvMorphs = [];
 
 		for ( let i = 0; i < data.metadata.morphCount; i ++ ) {
 
 			const morph = data.morphs[ i ];
+
+			if ( data.metadata.format === 'pmx' && morph.type === 3 ) {
+
+				const count = morph.elementCount || morph.elements.length;
+				const indices = new Uint32Array( count );
+				const offsets = new Float32Array( count * 2 );
+
+				for ( let j = 0; j < count; j ++ ) {
+
+					const element = morph.elements[ j ];
+					indices[ j ] = element.index;
+					offsets[ j * 2 + 0 ] = element.uv[ 0 ];
+					offsets[ j * 2 + 1 ] = element.uv[ 1 ];
+
+				}
+
+				uvMorphs.push( { name: morph.name, indices: indices, offsets: offsets } );
+
+			}
 
 			if ( morphFilter !== null && ! morphFilter.has( morph.name ) ) continue;
 
@@ -1106,6 +1126,7 @@ class GeometryBuilder {
 			rigidBodies: rigidBodies,
 			constraints: constraints,
 			format: data.metadata.format,
+			uvMorphs: uvMorphs,
 			morphStats: {
 				sourceMorphCount: sourceMorphCount,
 				generatedMorphCount: generatedMorphCount,

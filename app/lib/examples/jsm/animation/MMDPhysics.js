@@ -290,16 +290,10 @@ class MMDPhysics {
 
 	_stepSimulation( delta ) {
 
+		if ( delta <= 0 ) return;
+
 		const unitStep = this.unitStep;
-		let stepTime = delta;
 		let maxStepNum = ( ( delta / unitStep ) | 0 ) + 1;
-
-		if ( stepTime < unitStep ) {
-
-			stepTime = unitStep;
-			maxStepNum = 1;
-
-		}
 
 		if ( maxStepNum > this.maxStepNum ) {
 
@@ -307,7 +301,7 @@ class MMDPhysics {
 
 		}
 
-		this.world.stepSimulation( stepTime, maxStepNum, unitStep );
+		this.world.stepSimulation( delta, maxStepNum, unitStep );
 
 	}
 

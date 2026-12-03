@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "comment": "通用兜底脸颊互动音效清单。将 .wav/.mp3 放在同目录并在对应事件 files 中登记；留空则自动使用内置合成音。详见 docs/脸颊互动音效替换说明.md",
+  "events": {
+    "poke": { "files": [], "volume": 0.75, "channel": "sfx", "pan": true, "pitchJitter": 0.04 },
+    "angry": { "files": [], "volume": 0.85, "channel": "voice", "cooldownMs": 700 },
+    "pull_move": { "files": [], "volume": 0.45, "channel": "sfx", "loop": true },
+    "pull_release": { "files": [], "volume": 0.75, "channel": "sfx", "pitchJitter": 0.04 },
+    "cup_press": { "files": [], "volume": 0.7, "channel": "sfx" },
+    "cup_rub": { "files": [], "volume": 0.45, "channel": "sfx", "loop": true },
+    "cup_release": { "files": [], "volume": 0.8, "channel": "voice", "cooldownMs": 500 },
+    "dizzy": { "files": [], "volume": 0.85, "channel": "voice", "cooldownMs": 800 },
+    "puff": { "files": [], "volume": 0.8, "channel": "voice", "cooldownMs": 600 },
+    "drip": { "files": [], "volume": 0.7, "channel": "sfx" }
+  }
+}

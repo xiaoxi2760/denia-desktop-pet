@@ -202,6 +202,9 @@ class OutlineEffect {
 					count: 0
 				};
 
+				const onCreate = originalMaterial.userData?.outlineParameters?.onCreate;
+				if ( typeof onCreate === 'function' ) onCreate( data.material, originalMaterial );
+
 				cache[ originalMaterial.uuid ] = data;
 
 			}
