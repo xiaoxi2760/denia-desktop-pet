@@ -8,6 +8,12 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { createWhisperIdleController, createAsrCoordinator, waitReadyBounded, DEFAULT_IDLE_MS: WHISPER_IDLE_DEFAULT_MS } = require('./whisper-idle.cjs');
 
+function faceMenu() {
+  return [{ label: '脸颊互动', submenu: [
+    ['off', '日常'], ['single', '单手捏脸'], ['double', '双手拉脸'], ['cup', '捧脸'], ['poke', '戳脸'], ['rhythm', '节奏小游戏'],
+  ].map(([mode, label]) => ({ label, click: () => win?.webContents.send('pet:command', 'cheek:' + mode) })) }];
+}
+
 const SELF_TEST = process.env.PET_STANDALONE_SELFTEST === '1';
 
 const ROOT = path.join(__dirname, '..');
@@ -1009,6 +1015,7 @@ function refreshTrayMenu() {
     { label: (win && win.isVisible() ? '藏起来' : '出来吧') + '（Ctrl+Alt+Y）', click: toggleVisible },
     { label: '置顶', type: 'checkbox', checked: alwaysOnTop, click: (item) => setAlwaysOnTop(item.checked) },
     { type: 'separator' },
+    ...faceMenu(),
     { label: '恢复默认大小', click: resetSize },
     { label: '回到右下角', click: moveToCorner },
     {
@@ -1310,6 +1317,7 @@ ipcMain.on('pet:set-interactive', (_e, value) => {
 ipcMain.on('pet:context-menu', () => {
   if (!win) return;
   Menu.buildFromTemplate([
+    ...faceMenu(),
     { label: '跟她说句话…', click: () => { if (win) { win.focus(); win.webContents.send('pet:command', 'chat'); } } },
     {
       label: '语音模式',

@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { MMDLoader } from './lib/examples/jsm/loaders/MMDLoader.js';
 import { MMDPhysics } from './lib/examples/jsm/animation/MMDPhysics.js';
 import { OutlineEffect } from './lib/examples/jsm/effects/OutlineEffect.js';
+import { createCheekGesture } from './lib/CheekGesture.js';
 import { createSparseMorphController } from './lib/SparseMorphController.js';
 
 const params = new URLSearchParams(location.search);
@@ -1175,12 +1176,7 @@ const REACTIONS = [
 
 function onPoke() {
   state.surprise = 0.9;
-  state.jump = bodyHeight * 0.045;
   if (Math.random() < 0.55) say(REACTIONS[Math.floor(Math.random() * REACTIONS.length)], 4);
-  // 2026-11-15：被戳偶尔挥手回应（别在走路/做动作时加戏；困着时由惊醒逻辑接管）
-  if (!motionPlaying && behavior.mode !== 'walking' && !drowsy.on && Math.random() < 0.3) {
-    playProcedural('greeting');
-  }
 }
 
 // ── 接入她的大脑 ───────────────────────────────────────────────────
@@ -2140,15 +2136,72 @@ function startWatch(mode) {
 }
 
 // ── 鼠标交互（窗口默认穿透，只有指向她时才接管）─────────────────────
+let cheekMode = 'off', cheekGesture, cheekPointer = null;
+let beatGame = null, beatAudio;
+function changeCheekMode(mode) {
+  stopCheek();
+  beatGame = null;
+  cheekMode = cheekGesture ? mode : 'off';
+  if (cheekMode === 'rhythm') {
+    beatGame = { next: performance.now() + 1200, count: 0, hits: 0, tapped: true };
+    say('跟着拍子点脸颊，或按空格 · 共 12 拍', 2);
+  } else if (mode !== 'off') say(cheekGesture ? '点住脸颊试试～  Esc 退出' : '这套造型还没有适配脸颊互动。', 3);
+}
+function stopCheek() {
+  cheekGesture?.release();
+  if (cheekPointer !== null && canvas.hasPointerCapture(cheekPointer)) canvas.releasePointerCapture(cheekPointer);
+  cheekPointer = null;
+}
+function beatTap() {
+  if (!beatGame || beatGame.tapped || Math.abs(performance.now() - (beatGame.next - 720)) > 240) return;
+  beatGame.tapped = true;
+  beatGame.hits++;
+  state.smile = 0.7;
+  say('合拍！ ' + beatGame.hits + ' / ' + beatGame.count, .6);
+}
+function updateBeat() {
+  if (!beatGame || performance.now() < beatGame.next) return;
+  if (beatGame.count === 12) {
+    say('结束啦，合上了 ' + beatGame.hits + ' / 12 拍。', 4);
+    changeCheekMode('off');
+    return;
+  }
+  const beat = ++beatGame.count;
+  beatGame.next = performance.now() + 720;
+  beatGame.tapped = false;
+  say('♪  ' + beat + ' / 12', .6);
+  beatAudio ??= new AudioContext();
+  if (beatAudio.state === 'suspended') void beatAudio.resume().catch(() => {});
+  const tone = beatAudio.createOscillator(), volume = beatAudio.createGain();
+  tone.frequency.value = [392, 494, 440, 523][(beat - 1) % 4];
+  volume.gain.setValueAtTime(.055, beatAudio.currentTime);
+  volume.gain.exponentialRampToValueAtTime(.001, beatAudio.currentTime + .14);
+  tone.connect(volume).connect(beatAudio.destination);
+  tone.start(); tone.stop(beatAudio.currentTime + .15);
+}
+window.addEventListener('keydown', e => {
+  if (beatGame && !state.composerOpen && e.code === 'Space') { e.preventDefault(); if (!e.repeat) beatTap(); }
+  if (e.key === 'Escape' && cheekMode !== 'off') changeCheekMode('off');
+});
 let pointerDownAt = null;
 let dragging = false;
 
 canvas.addEventListener('pointerdown', (e) => {
-  if (e.button === 2) return;
+  if (e.button !== 0 || cheekPointer !== null) return;
+  idleSeconds = 0;
+  if (drowsy.on) exitDrowsy(false);
+  if (cheekMode !== 'off' && cheekGesture?.press(e, cheekMode)) {
+    cheekPointer = e.pointerId;
+    canvas.setPointerCapture(e.pointerId);
+    state.smile = .55;
+    beatTap();
+    return;
+  }
   pointerDownAt = { x: e.clientX, y: e.clientY };
   dragging = false;
 });
 canvas.addEventListener('pointermove', (e) => {
+  if (cheekPointer === e.pointerId) { cheekGesture.move(e); return; }
   if (!pointerDownAt) return;
   if (posLocked) return;                 // 锁定位置：拖不动（2026-10-11 用户点单）
   if (!dragging && Math.hypot(e.clientX - pointerDownAt.x, e.clientY - pointerDownAt.y) > 6) {
@@ -2156,19 +2209,15 @@ canvas.addEventListener('pointermove', (e) => {
     window.pet?.dragStart();
   }
 });
-canvas.addEventListener('pointerup', () => {
+canvas.addEventListener('pointerup', (e) => {
+  if (cheekPointer === e.pointerId) { stopCheek(); return; }
   if (dragging) {
     window.pet?.dragEnd();
-  } else if (pointerDownAt) {
+  } else if (pointerDownAt && cheekMode === 'off') {
     const now = performance.now();
     if (now - (onPoke.lastClick || 0) < 350) {
       onPoke.lastClick = 0;
       openComposer();
-    } else if (drowsy.on) {
-      // 睡着的时候被戳 → 一激灵醒过来（"突然惊醒"的手动版）
-      onPoke.lastClick = now;
-      exitDrowsy(true);
-      say('（猛地惊醒）……我没睡着哦。', 3);
     } else {
       onPoke.lastClick = now;
       onPoke();
@@ -2180,7 +2229,8 @@ canvas.addEventListener('pointerup', () => {
 // ⚠️ 兜底：鼠标在她窗口外面松开 / 指针被系统取消 / 窗口失焦时，画布收不到 pointerup，
 //    主进程会一直以为"还在拖拽"，于是每 16ms 按旧偏移钉住窗口 —— 实测能把她钉到屏幕外面
 //    （y=−784，看着就像"坐/趴/蹲沉下去了"）。这几个监听专门用来收尾。
-const endDragSafely = () => {
+const endDragSafely = (e) => {
+  if (e.pointerId === undefined || e.pointerId === cheekPointer) stopCheek();
   pointerDownAt = null;
   if (!dragging) return;
   dragging = false;
@@ -2262,7 +2312,7 @@ window.addEventListener('mousemove', (e) => {
 
 function updateInteractive() {
   if (!cursorPos) return;
-  if (state.composerOpen) {                       // 打字时窗口必须接管鼠标
+  if (state.composerOpen || cheekPointer !== null) {                       // 打字时窗口必须接管鼠标
     if (lastInteractive !== true) {
       lastInteractive = true;
       window.pet?.setInteractive(true);
@@ -2404,6 +2454,7 @@ function tick() {
   if (mesh) {
     applyIdle(dt, t);
     sparseMorphController?.update();
+    updateBeat();
     tickBehavior(dt);
     tickDrowsy();               // 困的自动进出：没动静就犯困、人回来就惊醒
     updateChair(dt);            // 椅子：坐着时淡入，坐垫自动落到她屁股底下
@@ -2420,8 +2471,10 @@ function tick() {
   }
   window.__mouth = Number(mouthValue.toFixed(3));
   window.__voicePlaying = voicePlaying;
+  cheekGesture?.apply(dt);
   if (OUTLINE_ON) outlineEffect.render(scene, camera);   // 正常渲染 + 描边 pass（背面外扩）
   else renderer.render(scene, camera);
+  cheekGesture?.restore();
   requestAnimationFrame(tick);
 }
 
@@ -2698,6 +2751,7 @@ mmdLoader.load(
     }
     basePose = { centreY: basePos['センター']?.y ?? 0 };
     if (params.get('pose')) setPosture(params.get('pose'));
+    cheekGesture = createCheekGesture(mesh, camera, canvas);
     window.__mesh = mesh;          // 调试用
     window.__camera = camera;      // 调试用（量姿势在屏幕上的实际范围）
 
@@ -2744,6 +2798,7 @@ mmdLoader.load(
 );
 
 window.pet?.onCommand?.((cmd) => {
+  if (cmd.startsWith('cheek:')) { changeCheekMode(cmd.slice(6)); return; }
   if (cmd === 'wave') { state.wave = 1; say('在呢在呢～', 3); }
   if (cmd === 'rest') { state.smile = 0.1; say('那我先歇会儿。', 3); }
   if (cmd === 'chat') {
