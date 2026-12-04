@@ -384,6 +384,34 @@ export const DANIYA_ALT_PROFILE = {
   },
 };
 
+// 爱弥斯（鸣潮_爱弥斯1.05.pmx）：沿用达妮娅表情表与 UV 符号管线，按实测盘点替换 5 个差异表情名与材质分区
+export const AIMISI_PROFILE = {
+  ...DANIYA_PROFILE,
+  id: 'aimisi',
+  label: '爱弥斯',
+  forms: ['aimisi'],
+  materials: {
+    skin: ['face', 'Cheek'],
+    hitTest: ['face'],
+    blush: ['face'],
+    mouth: ['kou', 'she'],
+    followPoke: ['bai', 'MI_Eye', 'MI_Eyehi2', 'MI_Eye hi', 'MI_Eye hi+', 'bai2', 'jie', 'mei'],
+    hairOnCheek: ['前发', '前发+'],
+    symbol: 'emo3',
+    vertexSymbol: null,
+    noOutline: ['face', 'face+', 'Cheek', 'kou', 'she', 'emo1', 'emo3'],
+  },
+  morphs: {
+    ...DANIYA_PROFILE.morphs,
+    browTroubleL: '困るL',
+    browTroubleR: '困るR',
+    mouthForward: '口横狭め',
+    mouthTriangle: 'お',
+    grin: 'にやり',
+    starEyes: '星目',
+  },
+};
+
 /**
  * 西格莉卡的表情表（共享 Facial 材质上的 # / 汗 / はちゅ 顶点符号）。
  */
@@ -579,6 +607,7 @@ const PROFILE_BY_FORM = {
   solar5: DANIYA_PROFILE,
   blue: DANIYA_ALT_PROFILE,
   white: DANIYA_ALT_PROFILE,
+  aimisi: AIMISI_PROFILE,
   sigrid: SIGRID_PROFILE,
   lily: LILY_PROFILE,
   lily_nurse: LILY_PROFILE,

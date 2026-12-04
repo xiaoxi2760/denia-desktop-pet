@@ -213,13 +213,13 @@ export function createReplyEmotionController({ motionCooldownMs = 4500 } = {}) {
   let lastMotionAt = -Infinity;
 
   return {
-    trigger(text, { now = 0, speakingSec = 3 } = {}) {
+    trigger(text, { now = 0, speakingSec = 3, allowMotion = true } = {}) {
       const analysis = analyzeReplyEmotion(text);
       const isNeutral = analysis.emotion === 'neutral';
       const durationSec = isNeutral
         ? 2.8
         : Math.max(3.2, Math.min(8.5, (Number(speakingSec) || 3) + 1.4));
-      const canMotion = Boolean(analysis.motion) && (now - lastMotionAt >= motionCooldownMs);
+      const canMotion = Boolean(allowMotion) && Boolean(analysis.motion) && (now - lastMotionAt >= motionCooldownMs);
       if (canMotion) lastMotionAt = now;
 
       activeState = {

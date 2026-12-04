@@ -862,6 +862,8 @@ const cheekEngine = createCheekReactionEngine({
   },
 });
 const cheekSfx = createCheekSfx({
+  audioContextFactory: ensureAudio,
+  outputNode: () => playbackGain,
   baseUrl: viaProtocol ? 'denia://audio/cheek' : '/audio/cheek',
   characterId: getCheekProfile(formKey)?.id || 'default',
 });
@@ -1308,14 +1310,14 @@ function applyIdle(dt, t) {
     * smoothstep(Math.min(1, (1 - laughPhase) / 0.32));
   const combinedSurprise = cheekFrame?.isActive
     ? 0
-    : Math.max(state.surprise, emotionFrame?.surprise || 0, headpatFrame?.surprise || 0);
+    : Math.max(state.surprise, (emotionFrame?.surprise || 0) * emotionWeight, headpatFrame?.surprise || 0);
   const mood = combinedSurprise > 0.35
     ? 0
-    : Math.max(state.smile, handSmile, emotionFrame?.smile || 0, headpatFrame?.smile || 0);
+    : Math.max(state.smile, handSmile, (emotionFrame?.smile || 0) * emotionWeight, headpatFrame?.smile || 0);
   const combinedEyeSmile = combinedSurprise > 0.35
     ? 0
-    : Math.max(mood * 0.75, emotionFrame?.eyeSmile || 0, headpatFrame?.eyeSmile || 0);
-  const combinedBlush = Math.max(mood * 0.35, emotionFrame?.blush || 0, headpatFrame?.blush || 0);
+    : Math.max(mood * 0.75, (emotionFrame?.eyeSmile || 0) * emotionWeight, headpatFrame?.eyeSmile || 0);
+  const combinedBlush = Math.max(mood * 0.35, (emotionFrame?.blush || 0) * emotionWeight, headpatFrame?.blush || 0);
   const eyeSmileInstant = !!cheekProfile?.instantMorphs?.includes('eyeSmile');
   const activeMouthSpeaking = voicePlaying || speaking;
   setMorph(M('にこり'), cheekFrame?.isActive ? 0 : mood);
@@ -1326,11 +1328,20 @@ function applyIdle(dt, t) {
 
   if (!cheekFrame?.isActive) {
     const desiredExtras = {};
-    for (const [k, v] of Object.entries(emotionFrame?.extraMorphs || {})) {
-      desiredExtras[k] = Math.max(desiredExtras[k] || 0, v);
+    if (emotionWeight > 0.001) {
+      for (const [k, v] of Object.entries(emotionFrame?.extraMorphs || {})) {
+        const scaled = v * emotionWeight;
+        if (scaled <= 0.001) continue;
+        for (const target of resolveEmotionMorphTargets(k)) {
+          desiredExtras[target] = Math.max(desiredExtras[target] || 0, scaled);
+        }
+      }
     }
     for (const [k, v] of Object.entries(headpatFrame?.extraMorphs || {})) {
-      desiredExtras[k] = Math.max(desiredExtras[k] || 0, v);
+      if (v <= 0.001) continue;
+      for (const target of resolveEmotionMorphTargets(k)) {
+        desiredExtras[target] = Math.max(desiredExtras[target] || 0, v);
+      }
     }
     for (const oldName of emotionOwnedMorphs) {
       if (!(oldName in desiredExtras)) {
@@ -1523,7 +1534,7 @@ function playHeadpatSoftSound(kind = 'pat') {
       gain.gain.setValueAtTime(0.001, now);
       gain.gain.linearRampToValueAtTime(0.026, now + 0.03);
       gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.18);
-      osc.connect(gain).connect(ctx.destination);
+      osc.connect(gain).connect(playbackGain);
       osc.start(now);
       osc.stop(now + 0.19);
     } else {
@@ -1532,7 +1543,7 @@ function playHeadpatSoftSound(kind = 'pat') {
       gain.gain.setValueAtTime(0.001, now);
       gain.gain.linearRampToValueAtTime(0.02, now + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.10);
-      osc.connect(gain).connect(ctx.destination);
+      osc.connect(gain).connect(playbackGain);
       osc.start(now);
       osc.stop(now + 0.11);
     }
@@ -1540,16 +1551,15 @@ function playHeadpatSoftSound(kind = 'pat') {
 }
 
 function triggerReplyEmotion(text, speakingSec = 3) {
-  const res = replyEmotion.trigger(text, { now: performance.now(), speakingSec });
-  if (
-    res.motion &&
+  const canPlayMotion =
     cheekMode === 'off' &&
     !lastCheekFrame?.isActive &&
     !lastHeadpatFrame?.petting &&
     !motionPlaying &&
     behavior.mode !== 'walking' &&
-    !feed.active
-  ) {
+    !feed.active;
+  const res = replyEmotion.trigger(text, { now: performance.now(), speakingSec, allowMotion: canPlayMotion });
+  if (res.motion && canPlayMotion) {
     playProcedural(res.motion, false);
   }
   return res;
@@ -1705,6 +1715,12 @@ function speakFor(text, msPerChar = 130) {
 
 // ── 她的声音 + 口型 ────────────────────────────────────────────────
 let audioCtx = null;
+let playbackGain = null;
+let playbackVolume = 100;
+try {
+  const saved = localStorage.getItem('denia.playbackVolume');
+  if (saved !== null && Number.isFinite(Number(saved))) playbackVolume = Math.max(0, Math.min(100, Number(saved)));
+} catch { /* 使用默认音量 */ }
 let analyser = null;
 let analyserBuf = null;
 let voicePlaying = false;
@@ -1723,7 +1739,10 @@ function ensureAudio() {
   analyser.fftSize = 512;
   analyser.smoothingTimeConstant = 0.6;
   analyserBuf = new Uint8Array(analyser.fftSize);
-  analyser.connect(audioCtx.destination);
+  playbackGain = audioCtx.createGain();
+  playbackGain.gain.value = playbackVolume / 100;
+  analyser.connect(playbackGain);
+  playbackGain.connect(audioCtx.destination);
   return audioCtx;
 }
 
@@ -2390,6 +2409,7 @@ chatDrawerCloseBtn?.addEventListener('click', () => toggleChatDrawer(false));
 chatClearBtn?.addEventListener('click', () => {
   chatStore.clear();
   renderChatDrawer();
+  window.pet?.clearHistory?.().catch?.(() => {});
 });
 input.addEventListener('input', () => {
   autoResizeInput();
@@ -2667,6 +2687,31 @@ if (micBtn) {
 const sizeCtl = document.getElementById('sizeCtl');
 const sizeRange = document.getElementById('sizeRange');
 let sizePointer = null;
+let volumePointer = null;
+const volumeRange = document.getElementById('volumeRange');
+const volumeValue = document.getElementById('volumeValue');
+volumeRange.value = playbackVolume;
+volumeValue.value = playbackVolume + '%';
+volumeRange.addEventListener('input', () => {
+  playbackVolume = volumeRange.valueAsNumber;
+  volumeValue.value = playbackVolume + '%';
+  if (playbackGain) playbackGain.gain.setTargetAtTime(playbackVolume / 100, audioCtx.currentTime, .008);
+  try { localStorage.setItem('denia.playbackVolume', String(playbackVolume)); } catch { /* 本次仍然生效 */ }
+});
+volumeRange.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  volumePointer = event.pointerId;
+  cancelFreeActivity();
+  volumeRange.setPointerCapture(event.pointerId);
+  updateInteractive();
+});
+function finishVolumeDrag(event) {
+  if (volumePointer === null || (event.pointerId !== undefined && event.pointerId !== volumePointer)) return;
+  volumePointer = null;
+  updateInteractive();
+}
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) volumeRange.addEventListener(type, finishVolumeDrag);
+window.addEventListener('blur', finishVolumeDrag);
 
 let sizeRequest = 0;
 async function syncSizeRange() {
@@ -2678,7 +2723,7 @@ async function syncSizeRange() {
   sizeRange.value = range.value;
 }
 function sizeCtlShow(on) {
-  if (sizePointer !== null) return;
+  if (sizePointer !== null || volumePointer !== null) return;
   sizeCtl.classList.toggle('show', on);
   if (on) syncSizeRange();
 }
@@ -2772,7 +2817,7 @@ function startWatch(mode) {
 }
 
 // ── 鼠标交互（窗口默认穿透，只有指向她时才接管）─────────────────────
-let beatGame = null, beatAudio;
+let beatGame = null;
 function changeCheekMode(mode) {
   if (mode === 'mute:toggle') {
     const muted = cheekSfx.toggleMuted();
@@ -2834,13 +2879,13 @@ function updateBeat() {
   beatGame.next = performance.now() + 720;
   beatGame.tapped = false;
   say('♪  ' + beat + ' / 12', .6);
-  beatAudio ??= new AudioContext();
+  const beatAudio = ensureAudio();
   if (beatAudio.state === 'suspended') void beatAudio.resume().catch(() => {});
   const tone = beatAudio.createOscillator(), volume = beatAudio.createGain();
   tone.frequency.value = [392, 494, 440, 523][(beat - 1) % 4];
   volume.gain.setValueAtTime(.055, beatAudio.currentTime);
   volume.gain.exponentialRampToValueAtTime(.001, beatAudio.currentTime + .14);
-  tone.connect(volume).connect(beatAudio.destination);
+  tone.connect(volume).connect(playbackGain);
   tone.start(); tone.stop(beatAudio.currentTime + .15);
 }
 window.addEventListener('keydown', e => {
@@ -2976,13 +3021,13 @@ const endDragSafely = (e) => {
       cancelCheek(e.type || 'blur');
     }
   }
-  if (e.pointerId === undefined || e.pointerId === headpatPointer) {
+  if (e.pointerId === undefined || e.pointerId === headpatPointer || (e.type !== 'pointerup' && headpatEngine.getState().state === 'armed')) {
     if (e.type === 'pointerup' && headpatPointer !== null) {
       const rel = headpatEngine.release({ now: performance.now() });
       headpatPointer = null;
       if (rel.satisfied) playHeadpatSoftSound('satisfied');
       if (rel.shouldSpeak) speakDailyLine('headpat', 3.6);
-    } else if (e.type !== 'pointerup' && headpatPointer !== null) {
+    } else if (e.type !== 'pointerup' && (headpatPointer !== null || headpatEngine.getState().state === 'armed')) {
       cancelHeadpat();
     }
   }
@@ -3165,7 +3210,7 @@ function applyHoverControlState(res, now) {
     hitPet: res.hitPet,
     hitControl: res.hitControl,
     inWindow: cursorInWindow,
-    sizing: sizePointer !== null,
+    sizing: sizePointer !== null || volumePointer !== null,
     composerOpen: state.composerOpen,
     now,
   });
@@ -3185,7 +3230,7 @@ function applyHoverControlState(res, now) {
 }
 
 function updateInteractive() {
-  const captureLock = cheekPointer !== null || headpatPointer !== null || sizePointer !== null || rec.active;
+  const captureLock = cheekPointer !== null || headpatPointer !== null || sizePointer !== null || volumePointer !== null || rec.active;
   const res = evaluateHitTest({
     cursor: cursorInWindow ? cursorPos : null,
     captureLock,
@@ -3356,8 +3401,8 @@ const MORPH_ALLOW_BY_FORM = {
   blue: buildCheekMorphWhitelist(DANIA_MORPHS, 'blue'),
   solar5: buildCheekMorphWhitelist(DANIA_MORPHS, 'solar5'),
   white: buildCheekMorphWhitelist(DANIA_MORPHS, 'white'),
-  // 爱弥斯与达妮娅同一作者管线：16 个表情名逐码点全同名（阶段四先保持仅盘点）
-  aimisi: DANIA_MORPHS,
+  // 爱弥斯（鸣潮_爱弥斯1.05.pmx）：基础表情 + 原生脸颊互动表情与 emo3 符号定位槽
+  aimisi: buildCheekMorphWhitelist(DANIA_MORPHS, 'aimisi'),
   // 西格莉卡：16 个基础表情 + 原生脸颊互动表情与 Facial 顶点符号（#/汗/はちゅ）
   sigrid: buildCheekMorphWhitelist([
     'まばたき', 'Left', 'Right', 'Up', 'Down',
@@ -3378,6 +3423,17 @@ const MORPH_ALIASES_BY_FORM = {
   lily: {}, lily_nurse: {}, lily_tights: {},
 };
 const M = name => MORPH_ALIASES_BY_FORM[formKey]?.[name] || name;
+const EXTRA_MORPH_ALIASES_BY_FORM = {
+  sigrid: {
+    '口角上げ': ['口角上げ左', '口角上げ右'],
+    '口角下げ': ['口角下げ左', '口角下げ右'],
+  },
+};
+function resolveEmotionMorphTargets(name) {
+  const mapped = EXTRA_MORPH_ALIASES_BY_FORM[formKey]?.[name];
+  if (mapped) return mapped;
+  return [M(name)];
+}
 let requestedForm;
 let loadingModel = false;
 function disposeModel(model) {
@@ -3856,7 +3912,7 @@ window.__hitTestDebug = {
     const pt = { x, y };
     return evaluateHitTest({
       cursor: pt,
-      captureLock: cheekPointer !== null || sizePointer !== null || rec.active,
+      captureLock: cheekPointer !== null || headpatPointer !== null || sizePointer !== null || volumePointer !== null || rec.active,
       domRects: collectVisibleDomRects(),
       sampleAlpha: (p) => sampleCanvasAlphaAt(p, true),
     });
@@ -4837,7 +4893,8 @@ function cancelFreeActivity() {
 }
 
 function freeActivityBlocked() {
-  return !behavior.free || !mesh || posLocked || sizePointer !== null || pointerDownAt ||
+  return !behavior.free || !mesh || posLocked || sizePointer !== null || volumePointer !== null || pointerDownAt ||
+    headpatPointer !== null || Boolean(lastHeadpatFrame?.active) || Boolean(lastReplyEmotionFrame?.active) ||
     state.composerOpen || cheekMode !== 'off' || lastCheekFrame?.isActive || drowsy.on ||
     motionPlaying || pmot.name || voicePlaying || feed.active || performance.now() / 1000 < state.speakingUntil;
 }
@@ -5067,6 +5124,29 @@ function decideDestination(env) {
 window.__decisions = decisionLog;
 window.__decide = decideDestination;
 
+async function launchPendingWalk(decision) {
+  if (behavior.planning || freeActivityBlocked()) return;
+  behavior.planning = true;
+  const generation = behavior.generation;
+  let env;
+  try {
+    env = await (window.pet?.env?.() ?? window.pet?.getScreen?.());
+  } catch {
+    return;
+  } finally {
+    behavior.planning = false;
+  }
+  if (behavior.generation !== generation || freeActivityBlocked() || !env?.bounds || !env.workArea) return;
+  const wa = env.workArea;
+  const b = env.bounds;
+  const minX = wa.x + 6;
+  const maxX = Math.max(minX, wa.x + wa.width - b.width - 6);
+  const freshX = Math.max(minX, Math.min(maxX, Math.round(decision.x)));
+  const freshY = Math.round(wa.y + wa.height - b.height + 10);
+  behavior.screen = env;
+  walkToSpot({ ...decision, x: freshX, y: freshY });
+}
+
 function tickBehavior(dt) {
   if (behavior.mode === 'walking') {
     if (performance.now() >= behavior.walkEndsAt) {
@@ -5083,7 +5163,8 @@ function tickBehavior(dt) {
   if (behavior.pendingDecision && postureTarget === 'stand') {
     const d = behavior.pendingDecision;
     behavior.pendingDecision = null;
-    walkToSpot(d);
+    behavior.timer = 6;
+    launchPendingWalk(d);
     return;
   }
   behavior.pendingDecision = null;

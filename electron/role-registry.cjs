@@ -4,10 +4,10 @@ const net = require('node:net');
 const { spawn } = require('node:child_process');
 
 const PETS = {
-  yaya: { name: '娅娅', forms: ['red', 'blue', 'solar5', 'white'] },
-  aimisi: { name: '爱弥斯', forms: ['aimisi'] },
-  sigrid: { name: '西格莉卡', forms: ['sigrid'] },
-  lily: { name: '莉莉', forms: ['lily', 'lily_nurse', 'lily_tights'] },
+  yaya: { name: '娅娅', forms: ['red', 'blue', 'solar5', 'white'], hotkey: 'Ctrl+Alt+Y' },
+  aimisi: { name: '爱弥斯', forms: ['aimisi'], hotkey: 'Ctrl+Alt+A' },
+  sigrid: { name: '西格莉卡', forms: ['sigrid'], hotkey: 'Ctrl+Alt+S' },
+  lily: { name: '莉莉', forms: ['lily', 'lily_nurse', 'lily_tights'], hotkey: 'Ctrl+Alt+L' },
 };
 
 function statusPipe(profile) {

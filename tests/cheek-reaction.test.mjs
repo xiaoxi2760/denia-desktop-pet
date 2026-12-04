@@ -5,6 +5,7 @@ import {
   LILY_PROFILE,
   DANIYA_PROFILE,
   DANIYA_ALT_PROFILE,
+  AIMISI_PROFILE,
   SIGRID_PROFILE,
   getCheekProfile,
   buildCheekMorphWhitelist,
@@ -356,7 +357,7 @@ test('音游隔离模式：快速连戳不生气，随机源高值不出嫌弃�
   assert.equal(out.pmxMorphs['笑い'], 1, '音游单手捏应保持招牌眯眼笑');
 });
 
-test('达妮娅（red/blue/white/solar5）白名单与 UV 符号状态机（nu / handi / luanma）及爱弥斯默认关闭', () => {
+test('达妮娅（red/blue/white/solar5）白名单与 UV 符号状态机（nu / handi / luanma）及爱弥斯接入', () => {
   const redList = buildCheekMorphWhitelist(['まばたき'], 'red');
   for (const name of ['emo3左', 'emo3右', 'emo3上', 'hehe', '▲', '(○｀ε´○)', '真面目']) {
     assert.ok(redList.includes(name), `达妮娅红装白名单应包含 ${name}`);
@@ -365,7 +366,7 @@ test('达妮娅（red/blue/white/solar5）白名单与 UV 符号状态机（nu /
   assert.equal(getCheekProfile('solar5'), DANIYA_PROFILE);
   assert.equal(getCheekProfile('blue'), DANIYA_ALT_PROFILE);
   assert.equal(getCheekProfile('white'), DANIYA_ALT_PROFILE);
-  assert.equal(getCheekProfile('aimisi'), null, '阶段四爱弥斯默认保持关闭（仅盘点）');
+  assert.equal(getCheekProfile('aimisi'), AIMISI_PROFILE, '爱弥斯应启用 AIMISI_PROFILE');
 
   // 1) 连戳 5 次生气 -> UV nu 符号 + 鼓嘴 + 半眼 + 下压眉
   const angryEng = createCheekReactionEngine({ profile: DANIYA_PROFILE, rng: () => 0.2 });
@@ -525,4 +526,68 @@ test('已松手且仍有连戳计数或余韵时失焦取消应彻底清零', ()
   assert.equal(out.signals.sulk, 0);
   assert.equal(out.blush.left, 0);
   assert.equal(out.isActive, false);
+});
+
+test('爱弥斯白名单、5连戳生气、单手彩蛋、捧脸余韵与揉晕', () => {
+  const aimisiWl = new Set(buildCheekMorphWhitelist(['まばたき'], 'aimisi'));
+  for (const name of ['困るL', '困るR', 'にやり', 'お', '口横狭め', '星目', 'emo3左', 'emo3右', 'emo3上']) {
+    assert.ok(aimisiWl.has(name), `爱弥斯白名单应包含 ${name}`);
+  }
+  for (const missingName of ['左困る', '右困る', 'hehe', '▲', '口前']) {
+    assert.equal(aimisiWl.has(missingName), false, `爱弥斯白名单不应包含缺失表情 ${missingName}`);
+  }
+
+  // 1) 连戳 5 次生气 -> nu + emo3上 + 鼓嘴 + 半眼
+  const angryEng = createCheekReactionEngine({ profile: AIMISI_PROFILE, rng: () => 0.2 });
+  let now = 0;
+  for (let i = 0; i < 5; i++) {
+    angryEng.press({ mode: 'poke', side: 1, now });
+    now += 150;
+    angryEng.update({ dt: 0.05, now });
+  }
+  let { out } = advance(angryEng, now, 250);
+  assert.equal(out.symbol?.kind, 'uv');
+  assert.equal(out.symbol?.key, 'nu');
+  assert.equal(out.symbol?.spot, 'emo3上');
+  assert.ok((out.pmxMorphs['(○｀ε´○)'] || 0) > 0.7);
+  assert.ok((out.pmxMorphs['じと目'] || 0) > 0.35);
+
+  // 2) 单手拉 30% 彩蛋 -> handi + emo3右 + drip 音效
+  const eggEng = createCheekReactionEngine({ profile: AIMISI_PROFILE, rng: () => 0.85 });
+  eggEng.press({ mode: 'single', side: 1, now: 0 });
+  eggEng.move({ pullStrength: 0.9 });
+  let seenDrip = false;
+  let t = 0;
+  for (let i = 0; i < 12; i++) {
+    t += 20;
+    const f = eggEng.update({ dt: 0.02, now: t });
+    if (f.sfxEvents.some((e) => e.type === 'drip')) seenDrip = true;
+    out = f;
+  }
+  assert.equal(seenDrip, true);
+  assert.equal(out.symbol?.kind, 'uv');
+  assert.equal(out.symbol?.key, 'handi');
+  assert.equal(out.symbol?.spot, 'emo3右');
+
+  // 3) 久捧松手余韵使用 にやり
+  const cupEng = createCheekReactionEngine({ profile: AIMISI_PROFILE, rng: () => 0.2 });
+  cupEng.press({ mode: 'cup', side: 1, now: 0 });
+  ({ now } = advance(cupEng, 0, 2200));
+  cupEng.release({ now });
+  ({ out } = advance(cupEng, now, 120));
+  assert.ok((out.pmxMorphs['にやり'] || 0) > 0.4, `爱弥斯余韵应触发 にやり: ${out.pmxMorphs['にやり']}`);
+
+  // 4) 揉晕 -> luanma + お
+  const dizzyEng = createCheekReactionEngine({ profile: AIMISI_PROFILE, rng: () => 0.2 });
+  dizzyEng.press({ mode: 'cup', side: 1, clientX: 100, clientY: 100, now: 0 });
+  let x = 100;
+  let dir = 1;
+  ({ out } = advance(dizzyEng, 0, 2200, 20, () => {
+    x += dir * 15;
+    if (Math.abs(x - 100) > 30) dir *= -1;
+    dizzyEng.move({ clientX: x, clientY: 100 });
+  }));
+  assert.equal(out.symbol?.kind, 'uv');
+  assert.equal(out.symbol?.key, 'luanma');
+  assert.ok((out.pmxMorphs['お'] || 0) > 0.3, `爱弥斯揉晕应回退到 お: ${out.pmxMorphs['お']}`);
 });

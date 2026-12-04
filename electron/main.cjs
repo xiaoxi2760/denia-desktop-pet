@@ -11,7 +11,7 @@ const { createWhisperIdleController, createAsrCoordinator, waitReadyBounded, DEF
 let cheekMode = 'off';
 let cheekMuted = false;
 let cheekSupported = true;
-const CHEEK_SUPPORTED_FORMS = new Set(['red', 'blue', 'white', 'solar5', 'sigrid', 'lily', 'lily_nurse', 'lily_tights']);
+const CHEEK_SUPPORTED_FORMS = new Set(['red', 'blue', 'white', 'solar5', 'aimisi', 'sigrid', 'lily', 'lily_nurse', 'lily_tights']);
 
 function faceMenu() {
   const effectiveMode = cheekSupported ? cheekMode : 'off';
@@ -84,6 +84,20 @@ function loadLocalConfig() {
   }
 }
 const localCfg = loadLocalConfig();
+const ROLE_HOTKEY = String(localCfg.hotkey || PET.hotkey || 'Ctrl+Alt+Y').trim();
+let hotkeyRegistered = false;
+function hotkeyMenuSuffix() {
+  if (!ROLE_HOTKEY) return '';
+  return hotkeyRegistered ? `（${ROLE_HOTKEY}）` : `（${ROLE_HOTKEY} 已被占用）`;
+}
+function loginItemOptions() {
+  const appPath = typeof app.getAppPath === 'function' ? app.getAppPath() : ROOT;
+  const args = [
+    ...(app.isPackaged ? [] : [appPath]),
+    ...(PET_ID === 'yaya' ? [] : [`--pet=${PET_ID}`]),
+  ];
+  return { path: process.execPath, args };
+}
 // 大脑（对话后端）预设（2026-10-25）：可选 standalone（独立模式）或三套 bot 桥接。
 // 旧配置没有 backend 字段时推断：独立模式开着 → standalone；有 consoleToken → dsh。
 function inferBackend() {
@@ -308,7 +322,7 @@ async function localWatchTick(force = false) {
 }
 
 async function standaloneReply(text) {
-  if (!STANDALONE.apiKey) return { ok: false, error: '独立模式还没配 API Key（托盘 → 独立 AI 设置）' };
+  if (!STANDALONE.apiKey) return { ok: false, error: '独立模式还没配 API Key（桌宠设置 → 连接设置）' };
   const sys = String(STANDALONE.persona || '').trim() || builtinStandalonePersona();
   // 无bot 版的"看屏幕 / 陪看"：本地截屏（原来这两项靠主机大脑）
   const wantLook = /^看看屏幕$/.test(text);
@@ -742,9 +756,7 @@ function publishRoleVoice(changedId) {
     launcherWin.webContents.send('pet:role-voice', launcherPref);
   }
   if (changedId && pref.id !== changedId) return;
-  for (const w of [win, settingsWin]) {
-    if (w && !w.isDestroyed()) w.webContents.send('pet:role-voice', pref);
-  }
+  if (win && !win.isDestroyed()) win.webContents.send('pet:role-voice', pref);
 }
 function setRoleVoice(form, enabled) {
   if (!FORM_KEYS_ALL.includes(form) || typeof enabled !== 'boolean') return;
@@ -918,7 +930,7 @@ ipcMain.on('pet:backend-save', (_e, raw) => {
   } catch { /* 配置写不进就算了，本次会话沿用旧值 */ }
 });
 
-ipcMain.on('pet:open-settings', () => openSettingsWindow());
+ipcMain.on('pet:open-settings', () => showLauncher());
 
 // ── 窗口尺寸保险丝（2026-11-16）──────────────────────────────────────
 // 鼠标拖到透明窗口边缘、Win+方向键、Aero Snap、换显示器/改缩放比例，都可能让
@@ -1145,7 +1157,7 @@ function modelMenu() {
 function refreshTrayMenu() {
   if (!tray) return;
   const menu = Menu.buildFromTemplate([
-    { label: (win && win.isVisible() ? '藏起来' : '出来吧') + '（Ctrl+Alt+Y）', click: toggleVisible },
+    { label: (win && win.isVisible() ? '藏起来' : '出来吧') + hotkeyMenuSuffix(), click: toggleVisible },
     { label: '置顶', type: 'checkbox', checked: alwaysOnTop, click: (item) => setAlwaysOnTop(item.checked) },
     { type: 'separator' },
     ...faceMenu(),
@@ -1156,14 +1168,13 @@ function refreshTrayMenu() {
     { label: '锁定位置（防误拖）', type: 'checkbox', checked: posLocked, click: () => { if (win) win.webContents.send('pet:command', 'lock:toggle'); } },
     { type: 'separator' },
     { label: '桌宠总管理器…', click: () => launchInstance(app, ['--pet-manager']).catch(() => {}) },
-    { label: '🚀 启动选项…', click: () => showLauncher() },
-    { label: '⚙️ 独立 AI 设置…', click: () => openSettingsWindow() },
+    { label: '桌宠设置…', click: showLauncher },
     { type: 'separator' },
     {
       label: '开机自动出现',
       type: 'checkbox',
-      checked: app.getLoginItemSettings().openAtLogin,
-      click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked, path: process.execPath, args: [] }),
+      checked: app.getLoginItemSettings(loginItemOptions()).openAtLogin,
+      click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked, ...loginItemOptions() }),
     },
     { type: 'separator' },
     { label: '退出', click: () => app.quit() },
@@ -1191,9 +1202,10 @@ function maybeShowHideHint() {
   writeLauncherCfg(launcherCfg);
   try {
     if (Notification.isSupported()) {
+      const hotkeyTip = hotkeyRegistered ? `按 ${ROLE_HOTKEY}，` : '';
       new Notification({
         title: PET.name + '藏起来了',
-        body: '叫她出来：按 Ctrl+Alt+Y，或再双击一次启动程序，或点任务栏托盘（可能收在 ^ 溢出区）。',
+        body: `叫她出来：${hotkeyTip}再双击一次启动程序，或点任务栏托盘（可能收在 ^ 溢出区）。`,
       }).show();
     }
   } catch { /* 通知发不出就算了，还有热键和再启动两条路 */ }
@@ -1533,51 +1545,25 @@ ipcMain.on('pet:context-menu', () => {
       checked: freeRoam,
       click: (item) => { if (win) win.webContents.send('pet:command', 'free:toggle'); freeRoam = item.checked; },
     },
+    { label: '桌宠设置…', click: showLauncher },
     {
-      label: '设置',
+      label: '衣服头发飘动',
       submenu: [
-        { label: '启动选项…', click: showLauncher },
-        { label: '独立 AI 设置…', click: openSettingsWindow },
-        {
-          label: '衣服头发飘动',
-          submenu: [
-            { label: '裙摆 + 头发（推荐）', click: () => win.webContents.send('pet:command', 'phys:safe') },
-            { label: '只裙摆（头发就不飘了）', click: () => win.webContents.send('pet:command', 'phys:skirt') },
-            { label: '全部都飘（容易穿模）', click: () => win.webContents.send('pet:command', 'phys:full') },
-            { label: '关掉', click: () => win.webContents.send('pet:command', 'phys:off') },
-            { type: 'separator' },
-            { label: '飘动力度：轻（35%）', click: () => win.webContents.send('pet:command', 'phys:blend0.35') },
-            { label: '飘动力度：中（55%）', click: () => win.webContents.send('pet:command', 'phys:blend0.55') },
-            { label: '飘动力度：足（80%）', click: () => win.webContents.send('pet:command', 'phys:blend0.8') },
-          ],
-        },
+        { label: '裙摆 + 头发（推荐）', click: () => win.webContents.send('pet:command', 'phys:safe') },
+        { label: '只裙摆（头发就不飘了）', click: () => win.webContents.send('pet:command', 'phys:skirt') },
+        { label: '全部都飘（容易穿模）', click: () => win.webContents.send('pet:command', 'phys:full') },
+        { label: '关掉', click: () => win.webContents.send('pet:command', 'phys:off') },
+        { type: 'separator' },
+        { label: '飘动力度：轻（35%）', click: () => win.webContents.send('pet:command', 'phys:blend0.35') },
+        { label: '飘动力度：中（55%）', click: () => win.webContents.send('pet:command', 'phys:blend0.55') },
+        { label: '飘动力度：足（80%）', click: () => win.webContents.send('pet:command', 'phys:blend0.8') },
       ],
     },
     { type: 'separator' },
-    { label: '藏起来（Ctrl+Alt+Y）', click: toggleVisible },
+    { label: '藏起来' + hotkeyMenuSuffix(), click: toggleVisible },
     { label: '退出', click: () => app.quit() },
   ]).popup({ window: win });
 });
-
-// ── 独立 AI 设置页（新窗口 + 读写 config.local.json 的 standalone 段）────────
-let settingsWin = null;
-function openSettingsWindow() {
-  if (settingsWin && !settingsWin.isDestroyed()) { settingsWin.focus(); return; }
-  settingsWin = new BrowserWindow({
-    width: 560,
-    height: 780,
-    title: PET.name + ' · 独立 AI 设置',
-    icon: path.join(ROOT, 'assets', 'icon.ico'),
-    autoHideMenuBar: true,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-  settingsWin.on('closed', () => { settingsWin = null; });
-  settingsWin.loadURL(`${SCHEME}://app/settings.html`);
-}
 
 ipcMain.handle('pet:standalone-get', () => ({ ...STANDALONE }));
 ipcMain.handle('pet:standalone-save', (_e, cfg) => {
@@ -1623,7 +1609,7 @@ ipcMain.handle('pet:standalone-save', (_e, cfg) => {
       minimaxSpeed: Math.min(3, Math.max(0.2, Number(vin.minimaxSpeed) || 1)),
     };
     const next = {
-      enabled: !!cfg?.enabled,
+      enabled: STANDALONE.enabled,
       baseUrl: String(cfg?.baseUrl || '').trim() || 'https://discovery-api.intern-ai.org.cn/v1',
       apiKey: String(cfg?.apiKey || '').trim(),
       model: String(cfg?.model || '').trim() || 'deepseek-v4-flash-0731',
@@ -1637,11 +1623,12 @@ ipcMain.handle('pet:standalone-save', (_e, cfg) => {
       topP: (() => { const n = Number(cfg?.topP); return (cfg?.topP === null || cfg?.topP === undefined || cfg?.topP === '' || !Number.isFinite(n)) ? null : Math.min(1, Math.max(0.01, n)); })(),
       timeoutSec: Math.min(300, Math.max(10, Number(cfg?.timeoutSec) || 120)),
     };
-    Object.assign(STANDALONE, next);
     const cur = loadLocalConfig();
     cur.standalone = next;
     fs.writeFileSync(localCfgPath(), JSON.stringify(cur, null, 2) + '\n');
-    return { ok: true, standalone: next };
+    Object.assign(STANDALONE, next);
+    localCfg.standalone = next;
+    return { ok: true };
   } catch (e) {
     return { ok: false, error: String(e?.message || e) };
   }
@@ -1715,8 +1702,10 @@ ipcMain.handle('pet:env', async () => {
     bounds: win ? win.getBounds() : null,
     fg: fgCache.value,
     walking: !!walkTimer,
-    // 调试/自检：全局热键是否注册成功（Ctrl+Alt+Y 藏/显）
-    hotkey: (() => { try { return globalShortcut.isRegistered('Ctrl+Alt+Y'); } catch { return false; } })(),
+    // 调试/自检：全局热键是否注册成功（按角色独立热键 藏/显）
+    hotkey: (() => { try { return Boolean(ROLE_HOTKEY) && globalShortcut.isRegistered(ROLE_HOTKEY); } catch { return false; } })(),
+    hotkeyAccelerator: ROLE_HOTKEY,
+    hotkeyRegistered,
   };
 });
 
@@ -1795,6 +1784,11 @@ ipcMain.handle('pet:say', async (_e, text) => {
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };
   }
+});
+
+ipcMain.handle('pet:clear-history', () => {
+  STANDALONE_HISTORY.length = 0;
+  return { ok: true };
 });
 
 // 拉她在 QQ 私聊里的最新消息（她主动找你时就从这里冒泡）
@@ -2359,7 +2353,7 @@ setInterval(() => {
     //    这里会拿着旧偏移每 32ms 钉住窗口 —— 实测把她钉到 y=−784（屏幕外），
     //    表现就是"坐/趴/蹲看着沉下去了"。
     const b = win.getBounds();
-    const wa = screen.getPrimaryDisplay().workArea;
+    const wa = (screen.getDisplayNearestPoint?.(c) || screen.getPrimaryDisplay()).workArea;
     const nx = dragOrigin.window.x + (c.x - dragOrigin.cursor.x);
     const ny = dragOrigin.window.y + (c.y - dragOrigin.cursor.y);
     const minX = wa.x - b.width * 0.66;
@@ -2571,13 +2565,19 @@ if (!app.requestSingleInstanceLock({ pet: PET_ID, managerAction }) || managerAct
       screen.on('display-added', onDisplayChange);
     } catch { /* 显示器事件不可用也不影响启动 */ }
     // 全局热键（2026-10-25）：Win11 会把托盘图标收进溢出区，藏起来后没她"入口"。
-    // Ctrl+Alt+Y 永远可用；再启动一次（second-instance）也会把她叫出来。
-    try { globalShortcut.register('Ctrl+Alt+Y', () => toggleVisible()); } catch { /* 被占用就算了 */ }
+    // 各角色分配独立热键（支持 config.<id>.json 覆盖）；再启动一次（second-instance）也会把她叫出来。
+    try {
+      hotkeyRegistered = Boolean(ROLE_HOTKEY && globalShortcut.register(ROLE_HOTKEY, () => toggleVisible()));
+    } catch {
+      hotkeyRegistered = false;
+    }
+    refreshTrayMenu();
     // 启动器（2026-10-25）：默认每次启动先选；勾选「下次直接启动」后按记忆直启。
-    // 托盘的「启动选项…」随时能再打开它改选择。
+    // 托盘的「桌宠设置…」随时能再打开它改选择。
     const statusServer = announce(app.getPath('userData'), () => ({
       state: win ? (win.isVisible() ? modelState : 'hidden') : 'options',
       form: currentForm || launcherCfg.form, settings: !!launcherWin?.isVisible(),
+      hotkey: ROLE_HOTKEY, hotkeyOk: hotkeyRegistered,
     }));
     app.once('will-quit', () => statusServer.close());
     if (managedAction(managerAction)) return;

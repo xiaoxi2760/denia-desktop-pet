@@ -80,6 +80,13 @@
       #forms,#sizes,#forms[data-count="3"] { grid-template-columns: repeat(2,minmax(0,1fr)); }
       .footline { flex-wrap: wrap; } nav button { padding: 5px 9px; }
     }
+    #standaloneBox { margin-top: 10px; }
+    #standaloneBox summary { cursor: pointer; color: #553654; padding: 8px 0; }
+    #aiFields { margin: 0; padding: 0 0 10px; border: 0; min-width: 0; }
+    #aiFields label { display: block; font-size: 13px; margin: 12px 0 4px; }
+    #aiFields input, #aiFields textarea, #aiFields select { width: 100%; padding: 7px 8px; border: 1px solid #d8d2e8; border-radius: 6px; background: white; }
+    #aiFields textarea { min-height: 100px; resize: vertical; }
+    #aiStatus { font-size: 12px; margin-top: 6px; }
   </style>
 </head>
 <body>
@@ -121,9 +128,163 @@
     <p class="hint" id="backendHint"></p>
     <p class="hint" id="bridgeStatus" style="color: #4c4a66"></p>
   </div>
-  <div class="row" id="standaloneBox" hidden>
-    <button id="openSettings" class="ghost" style="flex:1">⚙️ 打开独立 AI 设置（配 API Key / 模型 / 语音）</button>
+  <details id="standaloneBox" hidden>
+    <summary>模型、API 与语音引擎</summary>
+    <fieldset id="aiFields" disabled>
+<label>API 地址（base URL）</label>
+  <input id="baseUrl" placeholder="https://discovery-api.intern-ai.org.cn/v1">
+
+  <label>API Key</label>
+  <input id="apiKey" type="password" placeholder="sk-...">
+
+  <label>模型</label>
+  <input id="model" placeholder="deepseek-v4-flash-0731">
+  <p class="hint">填法示例 —— DeepSeek：地址 https://api.deepseek.com/v1 ＋ 模型 deepseek-chat；MiniMax：地址 https://api.minimax.cn/v1 ＋ 模型 MiniMax-M3。地址只填到 <b>/v1</b> 结尾即可（后面的 /chat/completions 会自动接上，不要再带别的路径）。「看看屏幕 / 陪看」需要模型支持看图（视觉模型），每看一眼会消耗一点你 Key 的额度。</p>
+
+  <label>人设卡（留空 = 用当前角色的内置人设）</label>
+  <textarea id="persona" placeholder="留空即可使用内置人设"></textarea>
+
+  <label>她的声音 · 引擎</label>
+  <select id="vEngine">
+    <option value="sapi">本机 Windows 语音（零配置，默认）</option>
+    <option value="sovits">GPT-SoVITS 本地服务（同款"娅娅音色"引擎）</option>
+    <option value="fish">Fish Audio（上传音频复刻音色 · 云端）</option>
+    <option value="openai">OpenAI 兼容语音接口（硅基流动等）</option>
+    <option value="volcano">火山引擎（豆包 / 声音复刻：AppID + Token + 声音ID）</option>
+    <option value="minimax">MiniMax 海螺（音色快速复刻 → Voice ID）</option>
+    <option value="volcano3">火山引擎·新版控制台（豆包语音大模型：只填 API Key + 音色ID）</option>
+  </select>
+
+  <div id="gSapi" class="vg">
+    <label>Windows 语音名（留空用系统默认）</label>
+    <input id="sapiVoice" placeholder="Microsoft Huihui Desktop">
   </div>
+
+  <div id="gSovits" class="vg">
+    <label>服务地址（在你电脑上跑的 GPT-SoVITS api_v2）</label>
+    <input id="sovitsUrl" placeholder="http://127.0.0.1:9880">
+    <label>参考音频路径（本机文件，3~10 秒干净人声）</label>
+    <input id="sovitsRef" placeholder="D:\voices\ref.wav">
+    <label>参考音频里说的那句话 / 语言</label>
+    <input id="sovitsPrompt" placeholder="参考音频的文字内容">
+    <div class="row">
+      <input id="sovitsPromptLang" style="width: 64px" value="zh" title="参考音频语言：zh / ja / en">
+      <select id="sovitsLang" style="width: 110px">
+        <option value="auto">自动判定</option>
+        <option value="zh">中文</option>
+        <option value="ja">日语</option>
+        <option value="en">英语</option>
+      </select>
+      <input id="sovitsSpeed" type="number" step="0.1" min="0.3" max="3" style="width: 84px" value="1" title="语速">
+    </div>
+    <label>（可选）音色模型的权重路径——装了训练好的模型才填</label>
+    <input id="sovitsGptWeights" placeholder="GPT 权重 .ckpt（可留空）">
+    <input id="sovitsSovitsWeights" style="margin-top: 4px" placeholder="SoVITS 权重 .pth（可留空）">
+    <p class="hint">没有装过 GPT-SoVITS 就用上面第三种（Fish Audio），不用在自己电脑装任何东西。</p>
+  </div>
+
+  <div id="gFish" class="vg">
+    <label>接口地址</label>
+    <input id="fishUrl" placeholder="https://api.fish.audio">
+    <label>API Key（fish.audio → 账户 → API Keys）</label>
+    <input id="fishKey" type="password" placeholder="Fish Audio API Key">
+    <label>音色 ID（在 fish.audio 上传她的音频 / 复刻后可拿到）</label>
+    <div class="row">
+      <input id="fishRefId" placeholder="reference_id / 音色 ID">
+      <input id="fishModel" style="width: 110px" value="s1" title="模型头：s1 或 speech-1.5">
+    </div>
+  </div>
+
+  <div id="gOpenai" class="vg">
+    <label>接口地址（OpenAI 兼容，如硅基流动）</label>
+    <input id="oaiUrl" placeholder="https://api.siliconflow.cn/v1">
+    <label>API Key</label>
+    <input id="oaiKey" type="password" placeholder="API Key">
+    <label>模型 / 音色名</label>
+    <div class="row">
+      <input id="oaiModel" placeholder="FunAudioLLM/CosyVoice2-0.5B">
+      <input id="oaiVoice" style="width: 130px" placeholder="音色名">
+    </div>
+    <p class="hint">平台支持"上传音频克隆音色"的话，音色名就填克隆出来那个。</p>
+  </div>
+
+  <div id="gVolcano" class="vg">
+    <label>AppID（火山控制台 → 语音技术 → 应用管理）</label>
+    <input id="volcanoAppId" placeholder="数字 App ID">
+    <label>Access Token（同页面的访问令牌）</label>
+    <input id="volcanoToken" type="password" placeholder="Access Token">
+    <label>声音 ID（声音复刻里克隆出的那个音色，S_ 开头）</label>
+    <div class="row">
+      <input id="volcanoVoiceId" placeholder="S_xxxxxxxxx">
+      <input id="volcanoCluster" style="width: 140px" value="volcano_icl" title="复刻音色填 volcano_icl；官方预置音色填 volcano_tts">
+    </div>
+    <label>语速（0.2 ~ 3）</label>
+    <input id="volcanoSpeed" type="number" step="0.1" min="0.2" max="3" style="width: 84px" value="1">
+    <label>接口地址（默认不用改）</label>
+    <input id="volcanoUrl" placeholder="https://openspeech.bytedance.com/api/v1/tts">
+    <p class="hint">复制粘贴别手打：AppID/Token 在"语音技术 → 应用管理"；声音 ID 在"声音复刻 → 我的音色"。集群栏默认 volcano_icl 就是复刻音色用的。</p>
+  </div>
+
+  <div id="gMinimax" class="vg">
+    <label>API Key（MiniMax 开放平台 → 接口密钥）</label>
+    <input id="minimaxKey" type="password" placeholder="MiniMax API Key">
+    <label>音色 ID（Voice ID：系统音色，或你自己复刻出来的那个）</label>
+    <input id="minimaxVoiceId" placeholder="如 male-qn-qingse，或复刻得到的 voice_id">
+    <label>模型 / 语速</label>
+    <div class="row">
+      <input id="minimaxModel" style="width: 200px" value="speech-2.8-hd" placeholder="speech-2.8-hd">
+      <input id="minimaxSpeed" type="number" step="0.1" min="0.2" max="3" style="width: 84px" value="1">
+    </div>
+    <label>接口地址（默认不用改）</label>
+    <input id="minimaxUrl" placeholder="https://api.minimax.cn/v1/t2a_v2">
+    <p class="hint">音色快速复刻在 MiniMax 开放平台（需先完成个人认证）；复刻出的音色 7 天内要正式用一次，否则平台会回收。</p>
+  </div>
+
+  <div id="gVolcano3" class="vg">
+    <label>资源类型（决定用哪代模型；复刻音色选"复刻"系列）</label>
+    <select id="volcano3Resource">
+      <option value="seed-icl-2.0">声音复刻 2.0（推荐·新版复刻）</option>
+      <option value="seed-icl-1.0">声音复刻 1.0（旧版复刻的音色）</option>
+      <option value="seed-tts-2.0">官方音色 2.0（没用复刻的）</option>
+      <option value="seed-tts-1.0">官方音色 1.0</option>
+    </select>
+    <label>API Key（新版控制台：左侧「API Key」页里的那把）</label>
+    <input id="volcano3ApiKey" type="password" placeholder="API Key">
+    <label>音色 ID（speaker：克隆音色是 S_ 开头；官方音色是 zh_female_… 这种）</label>
+    <input id="volcano3Speaker" placeholder="S_xxxxxxxxx">
+    <label>语速（-50 ~ 100，0 = 正常）</label>
+    <input id="volcano3SpeechRate" type="number" step="10" min="-50" max="100" style="width: 90px" value="0">
+    <label>（可选 · 仅旧版控制台）AppID + Access Key —— 新版控制台留空即可</label>
+    <div class="row">
+      <input id="volcano3AppId" placeholder="AppID（可留空）">
+      <input id="volcano3AccessKey" type="password" placeholder="Access Key（可留空）">
+    </div>
+    <label>接口地址（默认不用改）</label>
+    <input id="volcano3Url" placeholder="https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse">
+    <p class="hint">新版控制台在 console.volcengine.com/speech/new：「API Key」页创建密钥；克隆的音色在「声音复刻 → 我的音色」。AppID 是旧版接口才要的（它藏在新版 API Key 页右上角的小链接「APP ID ›」里）。</p>
+  </div>
+
+  <label>上下文轮数 / 单次回复上限（tokens）</label>
+  <div class="row">
+    <input id="historyLimit" type="number" style="width: 90px" value="40" title="她记住的最近对话条数">
+    <input id="maxTokens" type="number" style="width: 110px" value="2048" title="单次回复的 max_tokens 上限">
+  </div>
+
+  <label>生成参数（选填，留空 = 平台默认）</label>
+  <div class="row">
+    <input id="temperature" type="number" step="0.1" min="0" max="2" style="width: 90px" placeholder="温度" title="temperature 0~2：越低越稳、越高越跳；角色扮演一般 0.7~0.9">
+    <input id="topP" type="number" step="0.05" min="0.01" max="1" style="width: 90px" placeholder="top_p" title="top_p 0~1：和温度二选一调就行，留空跟随平台">
+    <input id="timeoutSec" type="number" min="10" max="300" style="width: 110px" placeholder="超时秒" title="等她回话的超时（秒），默认 120">
+  </div>
+  <p class="hint">温度和 top_p 只在填了的情况下才会发给接口（不填就不带这个参数，跟随平台默认）。</p>
+
+  <div class="row">
+    <button id="testChat" class="ghost">测试对话</button>
+    <button id="testVoice" class="ghost">测试语音</button>
+  </div>
+  <div id="aiStatus" role="status"></div>
+    </fieldset>
+  </details>
 
   <h2 id="companionHeading" hidden>陪伴设备（达妮娅核心）</h2>
   <section id="companionBox" hidden aria-label="陪伴设备配对">
@@ -184,6 +345,7 @@
     </div>
   </footer>
 
+  <script src="./standalone-panel.js"></script>
   <script>
     const SIZE_LABELS = { micro: '袖珍', compact: '小巧', pocket: '口袋', mini: '迷你', standard: '标准', large: '大号' };
     const FORM_LABELS = {
@@ -204,7 +366,7 @@
       document.getElementById(id).addEventListener('input', () => { backendEdited = true; });
     }
     const BACKEND_HINTS = {
-      standalone: '不经过任何后端：她直接连一个 OpenAI 兼容接口说话（API Key 在「独立 AI 设置」里配）。',
+      standalone: '不经过任何后端：她直接连一个 OpenAI 兼容接口说话（API Key 在下方填写）。',
       dsh: '你的自研后端（功能上限最高：主动搭话/远端语音/屏幕许可）。后端需实现 5 个接口，装法见 docs/接入预设-DSH-bot.md。',
       astrbot: '现成 bot 框架 AstrBot。需要在 bot 机器装本仓库 presets/astrbot 插件，装法见 docs/接入预设-AstrBot.md。',
       maibot: '麦麦（人格/记忆系统）。需要在 bot 机器跑本仓库 presets/maibot 适配层，装法见 docs/接入预设-MaiBot.md。',
@@ -259,7 +421,7 @@
       const cfg = state.cfg || {};
       // 角色实例名（娅娅/爱弥斯/西格莉卡）：标题栏与页面标题都换成她
       if (state.petName) {
-        document.title = state.petName + ' · 启动器';
+        document.title = state.petName + (state.running ? ' · 桌宠设置' : ' · 启动器');
         const h1 = document.querySelector('h1');
         if (h1) h1.textContent = document.title;
       }
@@ -313,6 +475,11 @@
           const isUnified = key === 'unified';
           document.getElementById('bridgeBox').hidden = isStandalone || isUnified;
           document.getElementById('standaloneBox').hidden = !isStandalone;
+          for (const id of ['testChat','testVoice']) {
+            const test = document.getElementById(id);
+            test.disabled = b.backend !== 'standalone';
+            test.title = test.disabled ? '应用独立模式后可测试' : '';
+          }
           // 统一聊天 = 陪伴设备 v3：配对区块只在选中它时出现；此模式暂停手机状态同步
           document.getElementById('companionHeading').hidden = !isUnified;
           document.getElementById('companionBox').hidden = !isUnified;
@@ -327,7 +494,7 @@
         };
         document.getElementById('backends').addEventListener('change', applyBackendUi);
         applyBackendUi();
-        document.getElementById('openSettings').addEventListener('click', () => window.pet?.openSettings?.());
+
       } catch (e) {
         document.getElementById('backendHint').textContent = '大脑状态读取失败：' + (e?.message || e);
       }
@@ -514,8 +681,17 @@
       }
       if (state.voiceByForm[pick('form')]?.id === pref.id) showVoiceChoice();
     });
-    document.getElementById('launch').addEventListener('click', () => {
+    document.getElementById('launch').addEventListener('click', async () => {
       if (!window.pet?.launcherLaunch) return;
+      const launch = document.getElementById('launch');
+      launch.disabled = true;
+      try {
+        if (window.standalonePanel) await window.standalonePanel.saveChanges();
+      } catch (error) {
+        document.getElementById('note').textContent = '保存模型与语音设置失败：' + error.message;
+        launch.disabled = false;
+        return;
+      }
       const dpr = pick('dpr');
       // 先保存大脑预设（独立/桥接 + 桥接参数），再按启动器选择启动
       const backend = document.querySelector('input[name="backend"]:checked')?.value || 'standalone';

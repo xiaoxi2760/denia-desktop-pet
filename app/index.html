@@ -173,14 +173,16 @@
     }
     #sizeCtl {
       position: fixed; right: 10px; bottom: 10px; z-index: 60;
-      display: flex; align-items: center; gap: 8px; padding: 4px 10px;
+      display: grid; gap: 2px; padding: 4px 10px;
       background: rgba(39, 32, 49, .92); border-radius: 14px; color: white;
       font: 12px "Microsoft YaHei", sans-serif; visibility: hidden;
       opacity: 0; pointer-events: none; transition: opacity .16s ease;
     }
     #sizeCtl.show { visibility: visible; opacity: 1; pointer-events: auto; }
     body.chat #sizeCtl { visibility: hidden; opacity: 0; pointer-events: none; }
-    #sizeRange { width: 100px; height: 22px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+    #sizeCtl label { display: flex; align-items: center; gap: 8px; }
+    #sizeCtl output { width: 3.5ch; text-align: right; font-variant-numeric: tabular-nums; }
+    #sizeCtl input[type=range] { width: 100px; height: 22px; margin: 0; accent-color: var(--accent); cursor: pointer; }
     .pet-sparkle {
       position: fixed; left: 0; top: 0; pointer-events: none; z-index: 65;
       color: var(--accent); text-shadow: 0 2px 10px var(--accent-glow);
@@ -220,7 +222,10 @@
   <canvas id="stage"></canvas>
   <div id="hud">加载中…</div>
   <div id="bubble"></div>
-  <label id="sizeCtl">大小<input id="sizeRange" type="range" aria-label="桌宠大小" step="1"></label>
+  <div id="sizeCtl">
+    <label>大小<input id="sizeRange" type="range" aria-label="桌宠大小" step="1"></label>
+    <label>音量<input id="volumeRange" type="range" aria-label="桌宠播放音量" min="0" max="100" value="100"><output id="volumeValue" for="volumeRange">100%</output></label>
+  </div>
   <div id="petStatePanel" hidden aria-label="手机状态同步">
     <button id="petStateToggle" data-state-sync="toggle" type="button" aria-expanded="false">手机状态</button>
     <section id="petStateCard" data-state-sync="card" aria-live="polite" hidden>

@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('pet', {
   info: () => ipcRenderer.invoke('pet:info'),
   idleTime: () => ipcRenderer.invoke('pet:idle'),
   say: (text) => ipcRenderer.invoke('pet:say', text),
+  clearHistory: () => ipcRenderer.invoke('pet:clear-history'),
   voice: (text) => ipcRenderer.invoke('pet:voice', text),
   asr: (wav) => ipcRenderer.invoke('pet:asr', wav),
   sizeRange: () => ipcRenderer.invoke('pet:size-range'),

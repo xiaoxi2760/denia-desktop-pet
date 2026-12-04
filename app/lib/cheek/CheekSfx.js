@@ -180,6 +180,7 @@ export function createCheekSfx(options = {}) {
       const created = audioContextFactory();
       if (!created) return null;
       ctx = created;
+      const output = options.outputNode?.() || ctx.destination;
       master = ctx.createGain();
       master.gain.value = muted ? 0 : 0.9;
       if (typeof ctx.createBiquadFilter === 'function' && typeof ctx.createDynamicsCompressor === 'function') {
@@ -195,9 +196,9 @@ export function createCheekSfx(options = {}) {
         shelf.gain.value = 2;
         master.connect(shelf);
         shelf.connect(comp);
-        comp.connect(ctx.destination);
+        comp.connect(output);
       } else {
-        master.connect(ctx.destination);
+        master.connect(output);
       }
 
       const sr = ctx.sampleRate || 44100;
