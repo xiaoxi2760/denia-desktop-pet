@@ -30,6 +30,19 @@ import {
   pickRoleReactionLine,
   createHeadpatEngine,
 } from './lib/HeadpatInteraction.js';
+import {
+  createAttachmentQueue,
+  isAcceptedImageFile,
+  compressImageFile,
+  computeFitDimensions,
+  JPEG_QUALITY,
+  MAX_IMAGE_EDGE,
+} from './lib/ImageAttach.js';
+import {
+  createCompanionTimer,
+  POMODORO_PRESETS,
+  CARE_INTERVAL_OPTIONS,
+} from './lib/CompanionTimer.js';
 
 const params = new URLSearchParams(location.search);
 const upperBodyView = params.get('view') !== 'full';
@@ -1604,12 +1617,111 @@ const chatHistoryBtn = document.getElementById('chatHistoryBtn');
 const chatHistoryBadge = document.getElementById('chatHistoryBadge');
 const chatClearBtn = document.getElementById('chatClearBtn');
 const chatDrawerCloseBtn = document.getElementById('chatDrawerCloseBtn');
+const attachBar = document.getElementById('attachBar');
+const imgBtn = document.getElementById('imgBtn');
+const imgInput = document.getElementById('imgInput');
+const dropOverlay = document.getElementById('dropOverlay');
+const dropOverlayText = document.getElementById('dropOverlayText');
+const timerPill = document.getElementById('timerPill');
+const timerText = document.getElementById('timerText');
+const timerStopBtn = document.getElementById('timerStopBtn');
+const attachQueue = createAttachmentQueue();
+const retryPayloads = new Map();
+const companionTimer = createCompanionTimer({
+  storage: (() => { try { return window.localStorage; } catch { return null; } })(),
+  storageKey: `denia.companionTimer.${PET_ID}`,
+});
+let currentBackendMode = 'standalone';
+let activeStreamId = null;
+let streamingReplyText = '';
+let streamEarlyEmotionFired = false;
+let lastStreamUiAt = 0;
+let lastReportedTimerSig = '';
+let dragDepth = 0;
 const chatStore = createChatStore({
   storage: (() => { try { return window.localStorage; } catch { return null; } })(),
   storageKey: `denia.chatHistory.${PET_ID}`,
+  onEvict(evicted) {
+    for (const item of evicted) retryPayloads.delete(item.id);
+  },
 });
+function pruneRetryPayloads() {
+  if (!retryPayloads.size) return;
+  const activeIds = new Set(chatStore.getItems().map((x) => x.id));
+  for (const id of retryPayloads.keys()) {
+    if (!activeIds.has(id)) retryPayloads.delete(id);
+  }
+}
 let lastSeenTs = 0;
 let polling = false;
+
+function renderAttachBar() {
+  if (!attachBar) return;
+  const items = attachQueue.list();
+  attachBar.replaceChildren();
+  attachBar.hidden = items.length === 0;
+  for (const item of items) {
+    const box = document.createElement('div');
+    box.className = 'attach-thumb';
+    const img = document.createElement('img');
+    img.src = item.dataUrl;
+    img.alt = item.name || '待发送图片';
+    const rm = document.createElement('button');
+    rm.className = 'attach-remove';
+    rm.type = 'button';
+    rm.title = '移除图片';
+    rm.textContent = '×';
+    rm.addEventListener('click', () => {
+      attachQueue.remove(item.id);
+      renderAttachBar();
+      invalidateHitTest?.();
+    });
+    box.append(img, rm);
+    attachBar.appendChild(box);
+  }
+  invalidateHitTest?.();
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('读取图片失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function compressImageFileToDataUrl(file) {
+  return compressImageFile(file, { readFileAsDataUrl });
+}
+
+async function attachImageFiles(fileList) {
+  const files = Array.from(fileList || []).filter((f) => isAcceptedImageFile(f));
+  if (!files.length) {
+    say('只支持 PNG / JPG / WebP / GIF 图片哦。', 3);
+    return 0;
+  }
+  let added = 0;
+  for (const file of files) {
+    if (attachQueue.count() >= 3) {
+      say('一次最多附带 3 张图片哦～', 3);
+      break;
+    }
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file);
+      const res = attachQueue.add({ dataUrl, name: file.name || 'image.jpg' });
+      if (res.ok) added += 1;
+      else if (res.reason === 'full') {
+        say('一次最多附带 3 张图片哦～', 3);
+        break;
+      }
+    } catch {
+      say('有张图片没读出来，换一张试试吧。', 3);
+    }
+  }
+  renderAttachBar();
+  return added;
+}
 
 function autoResizeInput() {
   if (!input) return;
@@ -1639,7 +1751,8 @@ function renderChatDrawer() {
     const row = document.createElement('div');
     row.className = `chat-msg ${item.role}`;
     row.textContent = item.text;
-    if (item.role === 'error' && item.retryText) {
+    const hasRetryPayload = retryPayloads.has(item.id);
+    if (item.role === 'error' && (item.retryText || hasRetryPayload)) {
       row.classList.add('retryable');
       row.title = '点击重发这条消息';
       const tip = document.createElement('span');
@@ -1647,17 +1760,28 @@ function renderChatDrawer() {
       tip.textContent = '点击重发';
       row.appendChild(tip);
       row.addEventListener('click', () => {
-        if (!sending) sendText(item.retryText);
+        if (!sending) {
+          const payload = retryPayloads.get(item.id);
+          if (payload) sendText(payload.text, undefined, payload.images);
+          else sendText(item.retryText);
+        }
       });
     }
     chatList.appendChild(row);
   }
   if (sending) {
-    const thinking = document.createElement('div');
-    thinking.className = 'chat-thinking';
-    thinking.setAttribute('aria-label', `${currentRoleName}正在想`);
-    thinking.append(document.createElement('i'), document.createElement('i'), document.createElement('i'));
-    chatList.appendChild(thinking);
+    if (streamingReplyText) {
+      const live = document.createElement('div');
+      live.className = 'chat-msg pet streaming';
+      live.textContent = streamingReplyText;
+      chatList.appendChild(live);
+    } else {
+      const thinking = document.createElement('div');
+      thinking.className = 'chat-thinking';
+      thinking.setAttribute('aria-label', `${currentRoleName}正在想`);
+      thinking.append(document.createElement('i'), document.createElement('i'), document.createElement('i'));
+      chatList.appendChild(thinking);
+    }
   }
   if (chatDrawer && !chatDrawer.hidden) {
     chatList.scrollTop = chatList.scrollHeight;
@@ -2229,32 +2353,44 @@ function tickProcedural(dt) {
   return out;
 }
 
-/** 把一句话交给她（与输入框发送同一条队列；displayText 可自定义气泡文案） */
-function sendText(text, displayText) {
+/** 把一句话/图片交给她（与输入框发送同一条队列；displayText 可自定义气泡文案） */
+function sendText(text, displayText, images = []) {
   const msg = String(text || '').trim();
-  if (!msg) return;
+  const imgs = Array.isArray(images) ? images : [];
+  if (!msg && !imgs.length) return;
   if (unifiedPending) {
-    input.value = msg;
-    autoResizeInput();
+    if (msg) {
+      input.value = msg;
+      autoResizeInput();
+    }
     say('请先查回上一回合，再发送新消息。', 5);
     return;
   }
-  pendingSends.push(msg);
-  chatStore.append({ role: 'user', text: displayText || msg, raw: msg });
-  chatStore.recordSent(msg);
+  const userLabel = displayText || (imgs.length ? (msg ? `${msg} [附图片×${imgs.length}]` : `[发了${imgs.length}张图片]`) : msg);
+  pendingSends.push({ text: msg, images: imgs });
+  chatStore.append({ role: 'user', text: userLabel, raw: msg });
+  if (msg) chatStore.recordSent(msg);
   renderChatDrawer();
-  say(displayText || ('你：' + msg), 2);
+  say(displayText || ('你：' + userLabel), 2);
   updateSendButton();
   runSendQueue();
 }
 
 async function sendToHer() {
   const text = input.value.trim();
-  if (!text) return;
+  const imgs = attachQueue.list();
+  if (!text && !imgs.length) return;
+  if (imgs.length > 0 && currentBackendMode && currentBackendMode !== 'standalone') {
+    const modeName = currentBackendMode === 'unified' ? '陪伴设备模式' : '当前桥接模式';
+    say(`${modeName}暂不支持附带图片，请移除图片后再发文字或切换到独立 AI 模式。`, 5);
+    return;
+  }
   input.value = '';
   autoResizeInput();
+  attachQueue.clear();
+  renderAttachBar();
   chatStore.resetRecall();
-  sendText(text);
+  sendText(text, undefined, imgs);
 }
 
 // 发送串行化：同一时刻只允许一个请求在路上（否则两条回复会交错、还可能被超时中断）
@@ -2309,6 +2445,7 @@ unifiedResumeBtn?.addEventListener('click', async () => {
 });
 // 只有选了「陪伴设备（达妮娅核心）」才亮出查回按钮；有待查回回合时提醒
 Promise.all([window.pet?.backendState?.(), window.pet?.companionState?.()]).then(([bs, cs]) => {
+  if (bs?.backend) currentBackendMode = bs.backend;
   if (bs?.backend === 'unified' && unifiedResumeBtn) {
     unifiedResumeBtn.hidden = false;
     unifiedPending = !!cs?.pendingRequestId;
@@ -2316,8 +2453,30 @@ Promise.all([window.pet?.backendState?.(), window.pet?.companionState?.()]).then
   }
 }).catch(() => {});
 
+function handleStreamEvent(ev) {
+  if (!ev || ev.streamId !== activeStreamId) return;
+  if (ev.type === 'delta') {
+    streamingReplyText = typeof ev.text === 'string' ? ev.text : (streamingReplyText + (ev.delta || ''));
+    state.speakingUntil = Math.max(state.speakingUntil, performance.now() / 1000 + 1.1);
+    const now = performance.now();
+    if (now - lastStreamUiAt >= 45) {
+      lastStreamUiAt = now;
+      say(streamingReplyText, 12);
+      if (chatDrawer && !chatDrawer.hidden) renderChatDrawer();
+    }
+    if (!streamEarlyEmotionFired && (streamingReplyText.length >= 16 || /[，。！？~～\n]/.test(streamingReplyText))) {
+      streamEarlyEmotionFired = true;
+      triggerReplyEmotion(streamingReplyText, 4.5);
+    }
+  }
+}
+window.pet?.onSayStream?.(handleStreamEvent);
+
 function updateSendButton() {
-  sendBtn.disabled = sending;
+  const canAbort = Boolean(sending && activeStreamId);
+  sendBtn.disabled = sending && !canAbort;
+  sendBtn.textContent = canAbort ? '停止' : '发送';
+  sendBtn.classList.toggle('stop', canAbort);
   if (unifiedResumeBtn) {
     unifiedResumeBtn.disabled = sending;
     unifiedResumeBtn.classList.toggle('pending', unifiedPending);
@@ -2328,11 +2487,27 @@ function updateSendButton() {
 
 async function runSendQueue() {
   if (sending || !pendingSends.length) return;
+  const item = pendingSends.shift();
+  const payloadText = typeof item === 'string' ? item : String(item?.text || '');
+  const payloadImages = typeof item === 'string' || !Array.isArray(item?.images) ? [] : item.images;
+  if (currentBackendMode === 'standalone') {
+    activeStreamId = `s-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  } else {
+    activeStreamId = null;
+  }
+  streamingReplyText = '';
+  streamEarlyEmotionFired = false;
+  lastStreamUiAt = 0;
   sending = true;
   updateSendButton();
-  const text = pendingSends.shift();
   try {
-    const data = await window.pet.say(text);
+    const req = (activeStreamId || payloadImages.length > 0)
+      ? { text: payloadText, images: payloadImages, streamId: activeStreamId || '' }
+      : payloadText;
+    const data = await window.pet.say(req);
+    const wasStreamed = Boolean(data?.streamed);
+    activeStreamId = null;
+    streamingReplyText = '';
     if (data?.mode === 'unified') { presentUnifiedReply(data); return; }
     if (data?.ok) {
       const reply = String(data.reply || '').trim();
@@ -2350,18 +2525,40 @@ async function runSendQueue() {
       const newest = recent.reduce((m, r) => Math.max(m, Number(r.ts ?? r.time) || 0), lastSeenTs);
       lastSeenTs = newest;
       if (newestSelf) speech.spokenTs = Math.max(speech.spokenTs, newestSelf);
-    } else {
-      const errText = '接不上她：' + (data?.error || '未知错误');
-      chatStore.append({ role: 'error', text: errText, retryText: text });
+    } else if (data?.aborted) {
       renderChatDrawer();
-      say(errText, 6);
+      say('（已停止生成）', 2.5);
+    } else {
+      const partialReply = String(data?.partialReply || '').trim();
+      if (partialReply) {
+        chatStore.append({ role: 'pet', text: partialReply });
+      }
+      const errText = partialReply
+        ? ('流式回复中断：' + (data?.error || '未知错误'))
+        : ('接不上她：' + (data?.error || '未知错误'));
+      const retryEntry = chatStore.append({ role: 'error', text: errText, retryText: payloadText });
+      if (retryEntry && payloadImages.length > 0) {
+        retryPayloads.set(retryEntry.id, { text: payloadText, images: payloadImages });
+        pruneRetryPayloads();
+      }
+      renderChatDrawer();
+      say(partialReply ? `${partialReply}\n（中断：${data?.error || '未知错误'}）` : errText, 7);
     }
+    if (wasStreamed && !data?.ok && !data?.aborted) renderChatDrawer();
   } catch (err) {
+    activeStreamId = null;
+    streamingReplyText = '';
     const errText = '接不上她：' + (err?.message || err);
-    chatStore.append({ role: 'error', text: errText, retryText: text });
+    const retryEntry = chatStore.append({ role: 'error', text: errText, retryText: payloadText });
+    if (retryEntry && payloadImages.length > 0) {
+      retryPayloads.set(retryEntry.id, { text: payloadText, images: payloadImages });
+      pruneRetryPayloads();
+    }
     renderChatDrawer();
     say(errText, 6);
   } finally {
+    activeStreamId = null;
+    streamingReplyText = '';
     sending = false;
     updateSendButton();
     if (document.body.classList.contains('chat')) input.focus();
@@ -2402,12 +2599,62 @@ async function pollHerMessages() {
   }
 }
 
-sendBtn.addEventListener('click', sendToHer);
+sendBtn.addEventListener('click', () => {
+  if (sending && activeStreamId) {
+    window.pet?.abortSay?.(activeStreamId).catch?.(() => {});
+    return;
+  }
+  sendToHer();
+});
+imgBtn?.addEventListener('click', () => imgInput?.click());
+imgInput?.addEventListener('change', () => {
+  if (imgInput.files?.length) attachImageFiles(imgInput.files);
+  imgInput.value = '';
+});
+input.addEventListener('paste', (e) => {
+  const items = Array.from(e.clipboardData?.items || []);
+  const files = items
+    .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+    .map((it) => it.getAsFile())
+    .filter(Boolean);
+  if (files.length) {
+    e.preventDefault();
+    attachImageFiles(files);
+  }
+});
+const hasDraggedFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+window.addEventListener('dragenter', (e) => {
+  if (!hasDraggedFiles(e)) return;
+  e.preventDefault();
+  dragDepth += 1;
+  if (dropOverlayText) dropOverlayText.textContent = `松开把图片发给${currentRoleName}看`;
+  if (dropOverlay) dropOverlay.hidden = false;
+});
+window.addEventListener('dragover', (e) => {
+  if (!hasDraggedFiles(e)) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+});
+window.addEventListener('dragleave', (e) => {
+  if (!hasDraggedFiles(e) && dragDepth <= 0) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
+});
+window.addEventListener('drop', async (e) => {
+  if (!hasDraggedFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  if (dropOverlay) dropOverlay.hidden = true;
+  if (!state.composerOpen) openComposer();
+  if (e.dataTransfer?.files?.length) await attachImageFiles(e.dataTransfer.files);
+  input.focus();
+});
 closeComposerBtn?.addEventListener('click', closeComposer);
 chatHistoryBtn?.addEventListener('click', () => toggleChatDrawer());
 chatDrawerCloseBtn?.addEventListener('click', () => toggleChatDrawer(false));
 chatClearBtn?.addEventListener('click', () => {
   chatStore.clear();
+  retryPayloads.clear();
   renderChatDrawer();
   window.pet?.clearHistory?.().catch?.(() => {});
 });
@@ -2459,7 +2706,10 @@ let posLocked = false;
 try { posLocked = localStorage.getItem('posLocked') === '1'; } catch { /* 忽略 */ }
 function getVoiceMode() { try { return localStorage.getItem('voiceMode') === 'hands' ? 'hands' : 'hold'; } catch { return 'hold'; } }
 let cheekMode = 'off', cheekGesture = null, cheekPointer = null;
+let freeRoamSynced = params.get('free') !== '0';
 function reportUiState() {
+  const st = companionTimer.getState();
+  lastReportedTimerSig = `${st.phase}|${st.paused ? 1 : 0}|${st.careIntervalMin}|${st.phase !== 'idle' ? st.remainingText : ''}`;
   window.pet?.uiState?.({
     locked: posLocked,
     voiceMode: getVoiceMode(),
@@ -2467,8 +2717,63 @@ function reportUiState() {
     cheekMode,
     cheekSupported: Boolean(cheekProfile && cheekGesture),
     cheekMuted: cheekSfx.isMuted(),
+    freeRoam: freeRoamSynced,
+    timerPhase: st.phase,
+    timerPaused: st.paused,
+    timerRemainingText: st.remainingText,
+    careIntervalMin: st.careIntervalMin,
   });
 }
+function handleCompanionReminderEvent(ev) {
+  if (!ev) return;
+  if (ev.line) say(ev.line, 8);
+  triggerReplyEmotion(ev.emotionText || ev.line || '', 5);
+  playHeadpatSoftSound('satisfied');
+  if (
+    ev.motion &&
+    cheekMode === 'off' &&
+    !lastCheekFrame?.isActive &&
+    !lastHeadpatFrame?.petting &&
+    !motionPlaying &&
+    behavior.mode !== 'walking' &&
+    !feed.active
+  ) {
+    playProcedural(ev.motion, false);
+  }
+}
+function renderTimerPill() {
+  const st = companionTimer.getState();
+  if (timerPill && timerText) {
+    const wasHidden = timerPill.hidden;
+    timerPill.hidden = st.phase === 'idle';
+    if (!timerPill.hidden) {
+      const icon = st.phase === 'break' ? '☕' : '🍅';
+      const pauseSuffix = st.paused ? ' 暂停' : '';
+      const careSuffix = st.careIntervalMin ? ' · 💧' : '';
+      timerText.textContent = `${icon} ${st.remainingText}${pauseSuffix}${careSuffix}`;
+    }
+    if (wasHidden !== timerPill.hidden) invalidateHitTest?.();
+  }
+  const sig = `${st.phase}|${st.paused ? 1 : 0}|${st.careIntervalMin}|${st.phase !== 'idle' ? st.remainingText : ''}`;
+  if (sig !== lastReportedTimerSig) reportUiState();
+}
+timerPill?.addEventListener('click', () => {
+  const st = companionTimer.togglePause();
+  renderTimerPill();
+  say(st.paused ? '（专注先暂停一下，等你准备好了再点继续～）' : '（继续计时啦，加油～）', 3);
+});
+timerStopBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  companionTimer.stopFocus();
+  renderTimerPill();
+  say('（好呀，先收起番茄钟啦～）', 3);
+});
+setInterval(() => {
+  const { events } = companionTimer.tick(Date.now(), formKey);
+  renderTimerPill();
+  for (const ev of events) handleCompanionReminderEvent(ev);
+}, 1000);
+renderTimerPill();
 reportUiState();
 const hf = { on: false, stream: null, ctx: null, analyser: null, mr: null, chunks: [], speech: false, lastVoice: 0, t0: 0, timer: null, floor: 0.008, level: 0 };
 
@@ -3166,6 +3471,10 @@ function collectVisibleDomRects() {
     const sizeRect = toDomRect(sizeCtl);
     if (sizeRect) rects.push({ kind: 'sizeCtl', rect: sizeRect });
   }
+  if (timerPill && !timerPill.hidden) {
+    const timerRect = toDomRect(timerPill);
+    if (timerRect) rects.push({ kind: 'timerPill', rect: timerRect });
+  }
   const panelRect = stateSyncPanel.getHitRect?.();
   if (panelRect && panelRect.w > 0 && panelRect.h > 0) {
     rects.push({ kind: 'stateSyncPanel', rect: panelRect });
@@ -3451,6 +3760,10 @@ function disposeModel(model) {
 }
 async function switchModel(key) {
   if (!Object.hasOwn(FORMS, key)) return;
+  if (mesh && formKey === key && !loadingModel) {
+    window.pet?.modelState?.({ state: 'running', form: key });
+    return;
+  }
   requestedForm = key;
   if (loadingModel) return;
   loadingModel = true;
@@ -3474,8 +3787,13 @@ async function switchModel(key) {
         if (requestedForm !== next) continue;
         window.__error = String(error);
         status('加载失败：' + form[2]);
+        window.pet?.modelState?.({
+          state: 'error',
+          form: next,
+          error: String(error?.message || error || '模型加载失败'),
+          keepingCurrent: Boolean(mesh),
+        });
         if (mesh) say('模型加载失败，继续使用当前外观。', 4);
-        else window.pet?.modelState?.('error');
         break;
       }
       if (requestedForm !== next) { disposeModel(candidate); continue; }
@@ -3817,7 +4135,7 @@ function installModel(next, loaded) {
         if (pref.opening) playLilyLine('opening');
       }).catch(() => {});
     }
-    window.pet?.modelState?.('running');
+    window.pet?.modelState?.({ state: 'running', form: next });
     window.__morphCount = Object.keys(morphs.dict).length;
     window.__boneCount = Object.keys(bones).length;
     status(`已加载 ${form[2]}\n顶点 ${mesh.geometry.attributes.position.count} · 骨骼 ${window.__boneCount} · 表情 ${window.__morphCount}`);
@@ -3849,6 +4167,35 @@ window.pet?.onCommand?.((cmd) => {
     say(m === 'hands' ? '（免提到手——已经开麦，直接说就行；再点 🎤 就关）' : '（按住说话模式：按着 🎤 说话）', 6);
   }
   if (cmd === 'lock:toggle') toggleLock();
+  if (cmd.startsWith('timer:focus:')) {
+    const min = Number(cmd.slice('timer:focus:'.length));
+    const preset = POMODORO_PRESETS[min] || POMODORO_PRESETS[25];
+    const started = companionTimer.startFocus({ ...preset, formKey });
+    renderTimerPill();
+    handleCompanionReminderEvent(started.event);
+    return;
+  }
+  if (cmd === 'timer:toggle-pause') {
+    const st = companionTimer.togglePause();
+    renderTimerPill();
+    say(st.paused ? '（专注先暂停一下～）' : '（继续专注计时啦～）', 3);
+    return;
+  }
+  if (cmd === 'timer:stop') {
+    companionTimer.stopFocus();
+    renderTimerPill();
+    say('（好呀，先结束这轮番茄钟～）', 3);
+    return;
+  }
+  if (cmd.startsWith('timer:care:')) {
+    const min = Number(cmd.slice('timer:care:'.length));
+    if (CARE_INTERVAL_OPTIONS.includes(min)) {
+      companionTimer.setCareInterval(min);
+      renderTimerPill();
+      say(min > 0 ? `（记好啦，每 ${min} 分钟提醒你喝水或伸展一下～）` : '（喝水 / 伸展定时提醒先关掉啦）', 4);
+    }
+    return;
+  }
   // 2026-10-11 用户点单：看屏幕接入（走现有 pet-chat；桥接会现拍全分辨率桌面挂给她）
   if (cmd === 'screen:look') { window.pet?.peek?.(); sendText('看看屏幕'); }
   if (cmd === 'screen:watch') startWatch(getWatchMode());
@@ -3867,9 +4214,11 @@ window.pet?.onCommand?.((cmd) => {
   if (cmd.startsWith('pmotion:')) playProcedural(cmd.slice(8));
   if (cmd === 'free:toggle') {
     behavior.free = !behavior.free;
+    freeRoamSynced = behavior.free;
     if (!behavior.free) cancelFreeActivity();
     behavior.timer = behavior.free ? 3 : Infinity;
     say(behavior.free ? '那我到处走走了～' : '那我待在这儿不动。', 3);
+    reportUiState();
   }
   if (cmd.startsWith('phys:')) {
     const mode = cmd.slice(5);
@@ -3962,6 +4311,57 @@ window.__lifeDebug = {
   classifyPoint: (x, y) => classifyBodyRegion({ x, y }, projectBodyLandmarks()),
   tapRegion: (region = 'body') => onPoke(region),
   getSparkleCount: () => activeSparkleCount,
+};
+window.__stage4Debug = {
+  getAttachState: () => ({ count: attachQueue.count(), items: attachQueue.list(), barHidden: !!attachBar?.hidden }),
+  addDataUrl: (dataUrl, name = 'test.png') => {
+    const res = attachQueue.add({ dataUrl, name });
+    renderAttachBar();
+    return res;
+  },
+  getTimerState: () => ({ ...companionTimer.getState(), pillHidden: !!timerPill?.hidden, pillText: timerText?.textContent || '' }),
+  startTimerMs: (focusMs = 1200, breakMs = 1000) => {
+    const started = companionTimer.startFocus({ focusMs, breakMs, formKey });
+    renderTimerPill();
+    handleCompanionReminderEvent(started.event);
+    return started.state;
+  },
+  stopTimer: () => {
+    companionTimer.stopFocus();
+    renderTimerPill();
+    return companionTimer.getState();
+  },
+  setCareInterval: (min) => {
+    const st = companionTimer.setCareInterval(min);
+    renderTimerPill();
+    return st;
+  },
+  simulateStreamDelta: (text = '这是一段流式测试回复…') => {
+    if (!activeStreamId) activeStreamId = 'debug-stream';
+    sending = true;
+    handleStreamEvent({ streamId: activeStreamId, type: 'delta', delta: text, text });
+    updateSendButton();
+    return { activeStreamId, streamingReplyText, sendText: sendBtn.textContent, isStop: sendBtn.classList.contains('stop') };
+  },
+  clearSimulatedStream: () => {
+    activeStreamId = null;
+    streamingReplyText = '';
+    sending = false;
+    updateSendButton();
+  },
+  getStreamingState: () => ({ sending, activeStreamId, streamingReplyText, sendText: sendBtn.textContent, isStop: sendBtn.classList.contains('stop') }),
+  retryPayloadCount: () => retryPayloads.size,
+  appendFailedImages: (images, errorText = '图片发送失败测试') => {
+    const entry = chatStore.append({ role: 'error', text: errorText, retryText: '' });
+    if (entry && Array.isArray(images) && images.length > 0) {
+      retryPayloads.set(entry.id, { text: '', images });
+      pruneRetryPayloads();
+    }
+    renderChatDrawer();
+    return entry;
+  },
+  getBackendMode: () => currentBackendMode,
+  setBackendMode: (mode) => { currentBackendMode = mode; },
 };
 window.__gesturesOn = GESTURES_ON;
 window.__chairVisible = () => chair.visible;
@@ -4866,7 +5266,7 @@ window.__forceGesture = (idx) => {
 
 // ── 自由活动：自己在桌面上走来走去 ─────────────────────────────────
 const behavior = {
-  free: params.get('free') !== '0',
+  free: freeRoamSynced,
   mode: 'idle',            // idle | walking
   timer: 8 + Math.random() * 10,
   phase: 0,

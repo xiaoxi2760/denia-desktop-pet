@@ -134,6 +134,7 @@ export function createChatStore({
   storageKey = 'denia.chatHistory.yaya',
   maxItems = 30,
   maxSent = 20,
+  onEvict = null,
 } = {}) {
   let items = [];
   let sent = [];
@@ -175,13 +176,22 @@ export function createChatStore({
         ts: Number.isFinite(ts) ? ts : Date.now(),
       };
       items.push(entry);
-      if (items.length > maxItems) items.splice(0, items.length - maxItems);
+      if (items.length > maxItems) {
+        const evicted = items.splice(0, items.length - maxItems);
+        if (typeof onEvict === 'function' && evicted.length) {
+          try { onEvict(evicted); } catch { /* ignore */ }
+        }
+      }
       persist();
       return { ...entry };
     },
     clear() {
+      const evicted = items;
       items = [];
       persist();
+      if (typeof onEvict === 'function' && evicted.length) {
+        try { onEvict(evicted); } catch { /* ignore */ }
+      }
     },
     recordSent(raw) {
       const clean = String(raw || '').trim();

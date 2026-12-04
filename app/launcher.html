@@ -354,6 +354,7 @@
     };
     const COVER_ART_FORMS = new Set(['red', 'lily', 'lily_nurse', 'lily_tights']);
     let backendEdited = false;
+    let initialStandaloneEnabled = true;
     function showSection(appearance) {
       document.getElementById('appearance').hidden = !appearance;
       document.getElementById('connections').hidden = appearance;
@@ -449,6 +450,7 @@
       // ── 大脑（对话后端）预设 ──
       try {
         const b = await window.pet.backendState();
+        initialStandaloneEnabled = !!b.standaloneEnabled;
         const el = document.getElementById('backends');
         el.innerHTML = '';
         for (const be of b.backends) {
@@ -695,7 +697,7 @@
       const dpr = pick('dpr');
       // 先保存大脑预设（独立/桥接 + 桥接参数），再按启动器选择启动
       const backend = document.querySelector('input[name="backend"]:checked')?.value || 'standalone';
-      if (backendEdited && pick('backend')) window.pet.backendSave?.({
+      if ((backendEdited || (backend === 'standalone' && !initialStandaloneEnabled)) && pick('backend')) window.pet.backendSave?.({
         backend,
         consoleToken: document.getElementById('consoleToken').value,
         ownerQQ: document.getElementById('ownerQQ').value,

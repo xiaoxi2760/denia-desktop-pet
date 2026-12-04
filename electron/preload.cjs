@@ -17,7 +17,14 @@ contextBridge.exposeInMainWorld('pet', {
   relaunch: () => ipcRenderer.send('pet:relaunch'),
   info: () => ipcRenderer.invoke('pet:info'),
   idleTime: () => ipcRenderer.invoke('pet:idle'),
-  say: (text) => ipcRenderer.invoke('pet:say', text),
+  say: (payload) => ipcRenderer.invoke('pet:say', payload),
+  abortSay: (streamId) => ipcRenderer.invoke('pet:say-abort', streamId),
+  onSayStream: (fn) => {
+    if (typeof fn !== 'function') return () => {};
+    const listener = (_e, payload) => fn(payload);
+    ipcRenderer.on('pet:say-stream', listener);
+    return () => ipcRenderer.removeListener('pet:say-stream', listener);
+  },
   clearHistory: () => ipcRenderer.invoke('pet:clear-history'),
   voice: (text) => ipcRenderer.invoke('pet:voice', text),
   asr: (wav) => ipcRenderer.invoke('pet:asr', wav),

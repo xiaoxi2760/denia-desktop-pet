@@ -32,7 +32,7 @@ echo.
 
 rem NOTE: no "start" here on purpose. "start" detaches the
 rem process and swallows every error message.
-"%EXE%" .
+"%EXE%" . --pet=yaya
 set "RC=%ERRORLEVEL%"
 
 echo.

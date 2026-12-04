@@ -7,11 +7,52 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { createWhisperIdleController, createAsrCoordinator, waitReadyBounded, DEFAULT_IDLE_MS: WHISPER_IDLE_DEFAULT_MS } = require('./whisper-idle.cjs');
+const { normalizeChatInput, buildStandaloneUserTurn, readChatCompletionResponse } = require('./standalone-stream.cjs');
+const { validateManagerCommand, resolveModelRoot } = require('./model-catalog.cjs');
 
 let cheekMode = 'off';
 let cheekMuted = false;
 let cheekSupported = true;
 const CHEEK_SUPPORTED_FORMS = new Set(['red', 'blue', 'white', 'solar5', 'aimisi', 'sigrid', 'lily', 'lily_nurse', 'lily_tights']);
+
+let timerPhase = 'idle';
+let timerPaused = false;
+let timerRemainingText = '00:00';
+let careIntervalMin = 0;
+
+function timerMenu() {
+  const submenu = [
+    { label: '番茄专注 · 25 分钟（休 5 分钟）', click: () => win?.webContents.send('pet:command', 'timer:focus:25') },
+    { label: '长专注 · 45 分钟（休 10 分钟）', click: () => win?.webContents.send('pet:command', 'timer:focus:45') },
+    { label: '短专注 · 15 分钟（休 3 分钟）', click: () => win?.webContents.send('pet:command', 'timer:focus:15') },
+  ];
+  if (timerPhase !== 'idle') {
+    submenu.push({ type: 'separator' });
+    submenu.push({
+      label: timerPaused ? '继续当前计时' : '暂停当前计时',
+      click: () => win?.webContents.send('pet:command', 'timer:toggle-pause'),
+    });
+    submenu.push({
+      label: '结束当前番茄钟',
+      click: () => win?.webContents.send('pet:command', 'timer:stop'),
+    });
+  }
+  submenu.push({ type: 'separator' });
+  for (const [min, label] of [
+    [0, '喝水 / 伸展提醒：关'],
+    [30, '喝水 / 伸展提醒：每 30 分钟'],
+    [45, '喝水 / 伸展提醒：每 45 分钟'],
+    [60, '喝水 / 伸展提醒：每 60 分钟'],
+  ]) {
+    submenu.push({
+      label,
+      type: 'radio',
+      checked: careIntervalMin === min,
+      click: () => win?.webContents.send('pet:command', 'timer:care:' + min),
+    });
+  }
+  return [{ label: '专注与提醒', submenu }];
+}
 
 function faceMenu() {
   const effectiveMode = cheekSupported ? cheekMode : 'off';
@@ -90,13 +131,14 @@ function hotkeyMenuSuffix() {
   if (!ROLE_HOTKEY) return '';
   return hotkeyRegistered ? `（${ROLE_HOTKEY}）` : `（${ROLE_HOTKEY} 已被占用）`;
 }
+const ROLE_APP_ID = PET_ID === 'yaya' ? 'denia.yaya.pet' : `denia.${PET_ID}.pet`;
 function loginItemOptions() {
   const appPath = typeof app.getAppPath === 'function' ? app.getAppPath() : ROOT;
   const args = [
     ...(app.isPackaged ? [] : [appPath]),
-    ...(PET_ID === 'yaya' ? [] : [`--pet=${PET_ID}`]),
+    `--pet=${PET_ID}`,
   ];
-  return { path: process.execPath, args };
+  return { name: ROLE_APP_ID, path: process.execPath, args };
 }
 // 大脑（对话后端）预设（2026-10-25）：可选 standalone（独立模式）或三套 bot 桥接。
 // 旧配置没有 backend 字段时推断：独立模式开着 → standalone；有 consoleToken → dsh。
@@ -174,6 +216,7 @@ const STANDALONE = Object.assign({
 STANDALONE.voice = Object.assign({}, STANDALONE_VOICE_DEFAULTS, (STANDALONE.voice && typeof STANDALONE.voice === 'object') ? STANDALONE.voice : {});
 // 兼容更早的配置：声音名写在 ttsVoice 里
 if (!STANDALONE.voice.sapiVoice) STANDALONE.voice.sapiVoice = STANDALONE.ttsVoice || STANDALONE_VOICE_DEFAULTS.sapiVoice;
+STANDALONE.enabled = currentBackend === 'standalone';
 
 function builtinStandalonePersona() {
   // 每个角色实例有自己的内置人设卡：assets/persona-<petId>.md；
@@ -190,6 +233,7 @@ function builtinStandalonePersona() {
 }
 
 const STANDALONE_HISTORY = [];
+let activeStandaloneStream = null; // { streamId, ctl, userCancelled }
 
 // ── 无bot·本地"看屏幕 / 陪看"：本机截屏 + 视觉模型 ─────────────────────
 // 桥接模式里这两项靠主机大脑抓屏；独立模式改为本地截屏、直接发给（朋友自己的）
@@ -321,31 +365,36 @@ async function localWatchTick(force = false) {
   }
 }
 
-async function standaloneReply(text) {
+async function standaloneReply(rawInput, opts = {}) {
   if (!STANDALONE.apiKey) return { ok: false, error: '独立模式还没配 API Key（桌宠设置 → 连接设置）' };
+  const norm = normalizeChatInput(rawInput);
+  const text = norm.text;
+  const images = norm.images;
+  const streamId = String(opts.streamId || norm.streamId || '').trim();
+  const sender = opts.sender && !opts.sender.isDestroyed?.() ? opts.sender : null;
+  const wantStream = Boolean(streamId && sender);
+
   const sys = String(STANDALONE.persona || '').trim() || builtinStandalonePersona();
   // 无bot 版的"看屏幕 / 陪看"：本地截屏（原来这两项靠主机大脑）
-  const wantLook = /^看看屏幕$/.test(text);
-  if (/^陪我看会儿$/.test(text)) startLocalWatch('quiet');   // 默认安静档；renderer 随后会用 watchPreset 校正档位
-  if (/^别看了$/.test(text)) stopLocalWatch();
+  const wantLook = !images.length && /^看看屏幕$/.test(text);
+  if (!images.length && /^陪我看会儿$/.test(text)) startLocalWatch('quiet');   // 默认安静档；renderer 随后会用 watchPreset 校正档位
+  if (!images.length && /^别看了$/.test(text)) stopLocalWatch();
   let imageJpeg = null;
   if (wantLook) {
     try { imageJpeg = await captureScreenJpeg(1280, 60); }
     catch (e) { return { ok: false, error: '抓屏失败：' + String(e?.message || e) }; }
   }
-  const userMsg = imageJpeg
-    ? {
-      role: 'user',
-      content: [
-        { type: 'text', text: '（给你看了一眼我现在的屏幕，随便看看，懒散地说一两句就行，不要提问。）' },
-        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + imageJpeg.toString('base64') } },
-      ],
-    }
-    : null;
-  STANDALONE_HISTORY.push({ role: 'user', content: imageJpeg ? '（她看了一眼我现在的屏幕）' : text });
+  const turn = buildStandaloneUserTurn({
+    text,
+    images,
+    screenJpegBase64: imageJpeg ? imageJpeg.toString('base64') : '',
+  });
+  STANDALONE_HISTORY.push({ role: 'user', content: turn.historyContent });
   const keep = Math.max(2, Number(STANDALONE.historyLimit) || 40);
   while (STANDALONE_HISTORY.length > keep) STANDALONE_HISTORY.shift();
   const ctl = new AbortController();
+  const streamEntry = wantStream ? { streamId, ctl, userCancelled: false } : null;
+  if (streamEntry) activeStandaloneStream = streamEntry;
   // 超时可配（2026-10-25）：默认 120s，夹在 [10,300]。别超过 90s 太多——
   // 联机模式的客户端硬超时是 90s，独立模式没有这个限制但等太久也没意义。
   const timeoutMs = Math.min(300, Math.max(10, Number(STANDALONE.timeoutSec) || 120)) * 1000;
@@ -360,23 +409,29 @@ async function standaloneReply(text) {
   const topP = optNum(STANDALONE.topP);
   if (temperature !== null) genParams.temperature = temperature;
   if (topP !== null) genParams.top_p = topP;
+  let streamedSoFar = '';
+  const emitStream = (payload) => {
+    if (!wantStream || !sender || sender.isDestroyed?.()) return;
+    try { sender.send('pet:say-stream', { streamId, ...payload }); } catch { /* 忽略已销毁窗口 */ }
+  };
+  const visionHint = wantLook
+    ? '（看屏幕需要模型支持"看图"）'
+    : (images.length > 0 ? '（发送图片需要模型支持"看图"）' : '');
   try {
     const res = await fetch(`${String(STANDALONE.baseUrl).replace(/\/+$/, '')}/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${STANDALONE.apiKey}` },
       body: JSON.stringify({
         model: STANDALONE.model,
-        messages: userMsg
-          ? [{ role: 'system', content: sys }, ...STANDALONE_HISTORY.slice(0, -1), userMsg]
-          : [{ role: 'system', content: sys }, ...STANDALONE_HISTORY],
+        messages: [{ role: 'system', content: sys }, ...STANDALONE_HISTORY.slice(0, -1), turn.apiMessage],
         max_tokens: Math.max(64, Number(STANDALONE.maxTokens) || 2048),
         ...genParams,
-        stream: false,
+        stream: wantStream,
       }),
       signal: ctl.signal,
     });
-    const data = await res.json().catch(() => null);
     if (!res.ok) {
+      const data = await res.json().catch(() => null);
       STANDALONE_HISTORY.pop();
       const base = String(data?.error?.message || data?.base_resp?.status_msg || `HTTP ${res.status}`);
       // 常见填错的人话提示（实测：漏 /v1 → 404；Key 不对 → 401 login fail）
@@ -385,25 +440,54 @@ async function standaloneReply(text) {
         : (res.status === 401 || res.status === 403)
           ? '——检查 API Key 是否为该平台的 Key（部分平台"按量付费 Key"和"订阅 Key"是分开的）'
           : '';
-      return { ok: false, error: base + hint + (wantLook ? '（看屏幕需要模型支持"看图"）' : '') };
+      const errMsg = base + hint + visionHint;
+      emitStream({ type: 'error', error: errMsg });
+      return { ok: false, error: errMsg };
     }
-    // 有的平台旧式接口会 200 + base_resp 报错（如 MiniMax 系列）
-    if (data?.base_resp && Number(data.base_resp.status_code) !== 0) {
+    const parsed = await readChatCompletionResponse(res, {
+      onDelta(delta, accumulated) {
+        streamedSoFar = accumulated;
+        emitStream({ type: 'delta', delta, text: accumulated });
+      },
+    });
+    if (!parsed.ok) {
       STANDALONE_HISTORY.pop();
-      return { ok: false, error: '接口返回错误：' + String(data.base_resp.status_msg || data.base_resp.status_code) };
+      const partialReply = String(parsed.reply || '').trim();
+      const errMsg = parsed.error || '模型返回异常';
+      emitStream({ type: 'error', error: errMsg, partialReply, streamed: parsed.streamed });
+      return { ok: false, error: errMsg, partialReply, standalone: true, streamed: parsed.streamed };
     }
-    const reply = String(data?.choices?.[0]?.message?.content ?? '').trim();
+    const reply = String(parsed.reply || '').trim();
     if (!reply) {
       STANDALONE_HISTORY.pop();
-      return { ok: false, error: '模型没有返回内容（检查模型名是不是这个平台支持的）' + (wantLook ? '（看屏幕需要模型支持"看图"）' : '') };
+      const errMsg = '模型没有返回内容（检查模型名是不是这个平台支持的）' + visionHint;
+      emitStream({ type: 'error', error: errMsg });
+      return { ok: false, error: errMsg };
     }
     STANDALONE_HISTORY.push({ role: 'assistant', content: reply });
-    return { ok: true, reply, standalone: true };
+    emitStream({ type: 'done', reply, streamed: parsed.streamed });
+    return { ok: true, reply, standalone: true, streamed: parsed.streamed };
   } catch (err) {
+    if (streamEntry?.userCancelled) {
+      const partial = streamedSoFar.trim();
+      if (partial) {
+        STANDALONE_HISTORY.push({ role: 'assistant', content: partial });
+        emitStream({ type: 'done', reply: partial, streamed: true, aborted: true });
+        return { ok: true, reply: partial, standalone: true, streamed: true, aborted: true };
+      }
+      STANDALONE_HISTORY.pop();
+      emitStream({ type: 'aborted' });
+      return { ok: false, aborted: true, error: '已停止生成' };
+    }
     STANDALONE_HISTORY.pop();
-    return { ok: false, error: String(err?.message || err) };
+    const errMsg = err?.name === 'AbortError' ? '请求超时了，请稍后再试' : String(err?.message || err);
+    emitStream({ type: 'error', error: errMsg });
+    return { ok: false, error: errMsg };
   } finally {
     clearTimeout(timer);
+    if (activeStandaloneStream && activeStandaloneStream.ctl === ctl) {
+      activeStandaloneStream = null;
+    }
   }
 }
 
@@ -563,7 +647,12 @@ const MIME = {
 function resolveUnderRoot(urlPath) {
   const parts = decodeURIComponent(urlPath).replace(/\\/g, '/').split('/').filter((p) => p && p !== '.' && p !== '..');
   let cur = ROOT;
-  for (const part of parts) {
+  let walkParts = parts;
+  if (parts[0] && parts[0].toLowerCase() === 'model') {
+    cur = resolveModelRoot(ROOT);
+    walkParts = parts.slice(1);
+  }
+  for (const part of walkParts) {
     let entries;
     try {
       entries = fs.readdirSync(cur);
@@ -1161,6 +1250,7 @@ function refreshTrayMenu() {
     { label: '置顶', type: 'checkbox', checked: alwaysOnTop, click: (item) => setAlwaysOnTop(item.checked) },
     { type: 'separator' },
     ...faceMenu(),
+    ...timerMenu(),
     { label: '恢复默认大小', click: resetSize },
     { label: '回到右下角', click: moveToCorner },
     modelMenu(),
@@ -1173,7 +1263,10 @@ function refreshTrayMenu() {
     {
       label: '开机自动出现',
       type: 'checkbox',
-      checked: app.getLoginItemSettings(loginItemOptions()).openAtLogin,
+      checked: (() => {
+        const opts = loginItemOptions();
+        return Boolean(app.getLoginItemSettings({ path: opts.path, args: opts.args }).openAtLogin);
+      })(),
       click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked, ...loginItemOptions() }),
     },
     { type: 'separator' },
@@ -1378,7 +1471,7 @@ const WATCH_PRESETS = {
 };
 ipcMain.on('pet:watch-preset', async (_e, mode) => {
   if (currentBackend === 'unified') return;
-  if (STANDALONE.enabled) {
+  if (currentBackend === 'standalone' || STANDALONE.enabled) {
     // 无bot·本地陪看：起停/换档都在本地（截屏 + 你的视觉模型）
     if (mode === 'quiet' || mode === 'chatty') startLocalWatch(mode);
     else stopLocalWatch();
@@ -1418,7 +1511,23 @@ ipcMain.on('pet:ui-state', (_e, st) => {
     if (!cheekSupported) cheekMode = 'off';
     dirtyTray = true;
   }
-  if (dirtyTray) refreshTrayMenu();   // 换装与脸颊互动模式/静音单选勾选同步
+  if (typeof st.freeRoam === 'boolean') freeRoam = st.freeRoam;
+  if (typeof st.timerPhase === 'string' && st.timerPhase !== timerPhase) {
+    timerPhase = st.timerPhase;
+    dirtyTray = true;
+  }
+  if (typeof st.timerPaused === 'boolean' && st.timerPaused !== timerPaused) {
+    timerPaused = st.timerPaused;
+    dirtyTray = true;
+  }
+  if (typeof st.timerRemainingText === 'string') {
+    timerRemainingText = st.timerRemainingText;
+  }
+  if (typeof st.careIntervalMin === 'number' && st.careIntervalMin !== careIntervalMin) {
+    careIntervalMin = st.careIntervalMin;
+    dirtyTray = true;
+  }
+  if (dirtyTray) refreshTrayMenu();   // 换装与脸颊互动/提醒单选勾选同步
 });
 
 function moveToCorner() {
@@ -1545,6 +1654,7 @@ ipcMain.on('pet:context-menu', () => {
       checked: freeRoam,
       click: (item) => { if (win) win.webContents.send('pet:command', 'free:toggle'); freeRoam = item.checked; },
     },
+    ...timerMenu(),
     { label: '桌宠设置…', click: showLauncher },
     {
       label: '衣服头发飘动',
@@ -1608,8 +1718,9 @@ ipcMain.handle('pet:standalone-save', (_e, cfg) => {
       minimaxModel: s(vin.minimaxModel, 80) || 'speech-2.8-hd',
       minimaxSpeed: Math.min(3, Math.max(0.2, Number(vin.minimaxSpeed) || 1)),
     };
+    const enableStandalone = currentBackend === 'standalone';
     const next = {
-      enabled: STANDALONE.enabled,
+      enabled: enableStandalone,
       baseUrl: String(cfg?.baseUrl || '').trim() || 'https://discovery-api.intern-ai.org.cn/v1',
       apiKey: String(cfg?.apiKey || '').trim(),
       model: String(cfg?.model || '').trim() || 'deepseek-v4-flash-0731',
@@ -1624,10 +1735,15 @@ ipcMain.handle('pet:standalone-save', (_e, cfg) => {
       timeoutSec: Math.min(300, Math.max(10, Number(cfg?.timeoutSec) || 120)),
     };
     const cur = loadLocalConfig();
+    if (enableStandalone) {
+      cur.backend = cur.backend || 'standalone';
+      localCfg.backend = cur.backend;
+    }
     cur.standalone = next;
     fs.writeFileSync(localCfgPath(), JSON.stringify(cur, null, 2) + '\n');
     Object.assign(STANDALONE, next);
     localCfg.standalone = next;
+    try { refreshTrayMenu(); } catch { /* 忽略 */ }
     return { ok: true };
   } catch (e) {
     return { ok: false, error: String(e?.message || e) };
@@ -1760,13 +1876,23 @@ ipcMain.handle('pet:info', () => ({
   dev: DEV,
 }));
 
-// 跟她说话：走桥接的 pet-chat（QQ 私聊同一条对话）
-ipcMain.handle('pet:say', async (_e, text) => {
+// 跟她说话：走桥接的 pet-chat（QQ 私聊同一条对话）或独立 AI 流式/看图
+ipcMain.handle('pet:say', async (e, rawPayload) => {
+  const norm = normalizeChatInput(rawPayload);
   if (currentBackend === 'unified') {
+    if (norm.images.length > 0) {
+      return {
+        mode: 'unified',
+        ok: false,
+        kind: 'unsupported_attachment',
+        error: '当前陪伴设备模式暂仅支持文字，发图请切换到独立 AI 模式。',
+        pending: false,
+      };
+    }
     // 统一聊天只走陪伴设备 v3（QQ 同一条逻辑会话）；未配对时明确提示去配对。
     if (companionV3?.client?.getState?.().hasCredential) {
       try {
-        const result = await companionV3.client.send(String(text || '').trim());
+        const result = await companionV3.client.send(norm.text);
         return unifiedShapeForV3(result);
       } catch (err) {
         return { mode: 'unified', ok: false, error: String(err?.message || err), pending: false };
@@ -1774,9 +1900,12 @@ ipcMain.handle('pet:say', async (_e, text) => {
     }
     return unifiedShapeForV3({ kind: 'disabled' });
   }
-  const msg = String(text || '').trim();
-  if (!msg) return { ok: false, error: '空消息' };
-  if (STANDALONE.enabled) return standaloneReply(msg);
+  const msg = norm.text;
+  if (!msg && !norm.images.length) return { ok: false, error: '空消息' };
+  if (currentBackend === 'standalone' || STANDALONE.enabled) return standaloneReply(norm, { streamId: norm.streamId, sender: e.sender });
+  if (norm.images.length > 0) {
+    return { ok: false, error: '当前桥接模式暂不支持直接发图，请切换到独立 AI 模式或用「看屏幕」。' };
+  }
   if (!(await ensureTunnel())) return { ok: false, error: '连不上她（SSH 隧道没通）' };
   try {
     const data = await bridgePost('/api/socialV2/pet-chat', { key: CHAT_KEY, text: msg });
@@ -1784,6 +1913,15 @@ ipcMain.handle('pet:say', async (_e, text) => {
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };
   }
+});
+
+ipcMain.handle('pet:say-abort', (_e, streamId) => {
+  if (activeStandaloneStream && (!streamId || activeStandaloneStream.streamId === streamId)) {
+    activeStandaloneStream.userCancelled = true;
+    try { activeStandaloneStream.ctl.abort(); } catch { /* 忽略 */ }
+    return { ok: true };
+  }
+  return { ok: false };
 });
 
 ipcMain.handle('pet:clear-history', () => {
@@ -1794,7 +1932,7 @@ ipcMain.handle('pet:clear-history', () => {
 // 拉她在 QQ 私聊里的最新消息（她主动找你时就从这里冒泡）
 ipcMain.handle('pet:recent', async () => {
   if (currentBackend === 'unified') return {ok:true,mode:'unified',messages:[],eventsAvailable:false};
-  if (STANDALONE.enabled) {
+  if (currentBackend === 'standalone' || STANDALONE.enabled) {
     // 她主动说的话（本地陪看的点评）：renderer 每 4 秒轮询，取走并冒泡
     const out = STANDALONE_INBOX.splice(0, 20).map((m) => ({ ts: m.ts, text: m.text, self: true }));
     return { ok: true, messages: out };
@@ -1814,7 +1952,7 @@ ipcMain.handle('pet:bridge-status', async () => {
     if (v3 && v3.hasCredential) return { ok: true, mode: 'companion-v3', state: v3, textOnly: true };
     return { ok: false, mode: 'unified' };
   }
-  if (STANDALONE.enabled) return { ok: true, mode: 'standalone' };
+  if (currentBackend === 'standalone' || STANDALONE.enabled) return { ok: true, mode: 'standalone' };
   const ready = await ensureTunnel();
   if (!ready) return { ok: false };
   try {
@@ -2105,7 +2243,7 @@ async function petVoice(text) {
   if (currentBackend === 'unified') return {ok:false,error:'统一聊天的语音将在媒体阶段接入。',kind:'unsupported'};
   const clean = String(text || '').trim();
   if (!clean) return { ok: false, error: '空文本' };
-  if (STANDALONE.enabled) {
+  if (currentBackend === 'standalone' || STANDALONE.enabled) {
     const engine = String(STANDALONE.voice?.engine || 'sapi');
     try {
       fs.mkdirSync(VOICE_DIR, { recursive: true });
@@ -2370,8 +2508,8 @@ setInterval(() => {
   }
 }, 32);
 
-// Windows 通知需要稳定的 AppUserModelId（否则 toast 可能发不出/归属错乱）
-try { app.setAppUserModelId('denia.yaya.pet'); } catch { /* 忽略 */ }
+// Windows 通知与自启注册项按角色区分 AppUserModelId（否则 toast 归属和开机自启会互相覆盖）
+try { app.setAppUserModelId(ROLE_APP_ID); } catch { /* 忽略 */ }
 
 // 手机状态是独立只读通路；不复用聊天配置、SSH、recent 或语音。
 // 可选功能：初始化失败也要落在启动恢复边界里，绝不拦着桌宠本体打开。
@@ -2481,8 +2619,26 @@ function configureConnectionsForBackend() {
 // 单实例锁按角色区分（additionalData 不同 = 不同的锁）：娅娅和爱弥斯可以同时跑，
 // 同一个角色重复启动则只聚焦已有实例。
 let modelState = 'loading';
+let modelSwitchState = 'idle';
+let modelSwitchTarget = '';
+let modelSwitchError = '';
 ipcMain.on('pet:model-state', (event, value) => {
-  if (event.senderFrame === win?.webContents.mainFrame && ['running','error'].includes(value)) modelState = value;
+  if (event.senderFrame !== win?.webContents.mainFrame) return;
+  const st = typeof value === 'string' ? value : value?.state;
+  const form = typeof value === 'object' && value ? String(value.form || '') : '';
+  const errMsg = typeof value === 'object' && value ? String(value.error || '') : '';
+  const keepingCurrent = Boolean(typeof value === 'object' && value && value.keepingCurrent);
+  if (st === 'running') {
+    modelState = 'running';
+    modelSwitchState = 'ok';
+    modelSwitchError = '';
+    if (form && FORM_KEYS_ALL.includes(form)) modelSwitchTarget = form;
+  } else if (st === 'error') {
+    modelSwitchState = 'error';
+    modelSwitchError = errMsg || '模型加载失败';
+    if (form && FORM_KEYS_ALL.includes(form)) modelSwitchTarget = form;
+    if (!keepingCurrent) modelState = 'error';
+  }
 });
 function managedAction(action) {
   if (action === 'quit') app.quit();
@@ -2491,8 +2647,96 @@ function managedAction(action) {
     if (!win) createWindow({ size: launcherCfg.size, query: petQueryFromCfg(launcherCfg) });
     else win.showInactive();
     launcherWin?.hide();
+  } else if (typeof action === 'string' && action.startsWith('start:')) {
+    const targetForm = action.slice(6);
+    if (!FORM_KEYS.includes(targetForm)) return false;
+    launcherCfg = { ...launcherCfg, form: targetForm };
+    writeLauncherCfg(launcherCfg);
+    if (!win) {
+      createWindow({ size: launcherCfg.size, query: petQueryFromCfg(launcherCfg) });
+    } else {
+      win.showInactive();
+      win.webContents.send('pet:command', 'model:' + targetForm);
+    }
+    launcherWin?.hide();
   } else return false;
   return true;
+}
+
+function handleManagerCommand(rawCmd) {
+  const cmd = validateManagerCommand(rawCmd);
+  if (!cmd) return { ok: false, error: '不支持的控制指令' };
+  if (cmd === 'start' || cmd === 'show') {
+    managedAction('start');
+    refreshTrayMenu();
+    return { ok: true };
+  }
+  if (cmd === 'hide') {
+    if (win && !win.isDestroyed?.() && win.isVisible()) {
+      win.hide();
+      refreshTrayMenu();
+    }
+    return { ok: true };
+  }
+  if (cmd === 'toggle-visible') {
+    toggleVisible();
+    return { ok: true };
+  }
+  if (cmd === 'settings') {
+    showLauncher();
+    return { ok: true };
+  }
+  if (cmd === 'quit') {
+    setTimeout(() => app.quit(), 40);
+    return { ok: true };
+  }
+  if (cmd === 'chat') {
+    if (!win || win.isDestroyed?.()) return { ok: false, error: '桌宠窗口未打开' };
+    if (!win.isVisible()) win.showInactive();
+    win.focus();
+    win.webContents.send('pet:command', 'chat');
+    return { ok: true };
+  }
+  if (cmd === 'top:toggle') {
+    setAlwaysOnTop(!alwaysOnTop);
+    return { ok: true };
+  }
+  if (cmd === 'corner') {
+    moveToCorner();
+    return { ok: true };
+  }
+  if (cmd === 'voice:toggle') {
+    const targetForm = win ? currentForm : launcherCfg.form;
+    setRoleVoice(targetForm, !voiceFor(targetForm).enabled);
+    return { ok: true };
+  }
+  if (cmd.startsWith('feed:')) {
+    feedHer(cmd.slice(5));
+    return { ok: true };
+  }
+  if (cmd === 'free:toggle') {
+    if (!win || win.isDestroyed?.()) return { ok: false, error: '桌宠窗口未打开' };
+    freeRoam = !freeRoam;
+    win.webContents.send('pet:command', 'free:toggle');
+    return { ok: true };
+  }
+  if (cmd.startsWith('model:')) {
+    const nextForm = cmd.slice(6);
+    if (!FORM_KEYS.includes(nextForm)) return { ok: false, error: '该形态不属于当前角色' };
+    modelSwitchState = (currentForm === nextForm && modelState === 'running') ? 'ok' : 'loading';
+    modelSwitchTarget = nextForm;
+    modelSwitchError = '';
+    if (!win || win.isDestroyed?.()) {
+      managedAction('start:' + nextForm);
+      return { ok: true };
+    }
+    if (!win.isVisible()) win.showInactive();
+    win.webContents.send('pet:command', cmd);
+    return { ok: true };
+  }
+  if (!win || win.isDestroyed?.()) return { ok: false, error: '桌宠窗口未打开' };
+  win.webContents.send('pet:command', cmd);
+  return { ok: true };
 }
 const managerAction = process.argv.find(arg => arg.startsWith('--manager-action='))?.split('=')[1];
 if (!app.requestSingleInstanceLock({ pet: PET_ID, managerAction }) || managerAction === 'quit') {
@@ -2574,11 +2818,32 @@ if (!app.requestSingleInstanceLock({ pet: PET_ID, managerAction }) || managerAct
     refreshTrayMenu();
     // 启动器（2026-10-25）：默认每次启动先选；勾选「下次直接启动」后按记忆直启。
     // 托盘的「桌宠设置…」随时能再打开它改选择。
-    const statusServer = announce(app.getPath('userData'), () => ({
-      state: win ? (win.isVisible() ? modelState : 'hidden') : 'options',
-      form: currentForm || launcherCfg.form, settings: !!launcherWin?.isVisible(),
-      hotkey: ROLE_HOTKEY, hotkeyOk: hotkeyRegistered,
-    }));
+    const statusSnapshot = () => {
+      const activeForm = currentForm || launcherCfg.form || DEFAULT_FORM;
+      return {
+        state: win ? (win.isVisible() ? modelState : 'hidden') : 'options',
+        form: activeForm,
+        modelSwitchState,
+        modelSwitchTarget,
+        modelSwitchError,
+        settings: !!launcherWin?.isVisible(),
+        hotkey: ROLE_HOTKEY,
+        hotkeyOk: hotkeyRegistered,
+        alwaysOnTop,
+        posLocked,
+        freeRoam,
+        cheekMode,
+        cheekSupported,
+        cheekMuted,
+        roleVoice: voiceFor(activeForm).enabled,
+        backend: currentBackend || 'standalone',
+        timerPhase,
+        timerPaused,
+        timerRemainingText,
+        careIntervalMin,
+      };
+    };
+    const statusServer = announce(app.getPath('userData'), statusSnapshot, handleManagerCommand);
     app.once('will-quit', () => statusServer.close());
     if (managedAction(managerAction)) return;
     if (launcherCfg.skip) {

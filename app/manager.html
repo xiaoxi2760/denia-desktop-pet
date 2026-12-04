@@ -1,28 +1,377 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'">
-<title>桌宠总管理器</title>
+<title>桌宠总控台 · Denia Studio</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#faf7f7;color:#382f3b;font:14px/1.5 "Microsoft YaHei",sans-serif}
-main{max-width:1040px;margin:auto;padding:22px 28px}header{display:flex;align-items:baseline;justify-content:space-between;border-bottom:1px solid #dfd5df;padding-bottom:12px;margin-bottom:18px}
-h1{font-size:22px;margin:0}#count{color:#756a79;font-size:13px}
-#roles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-article{background:white;border:1px solid #e3dce4;border-radius:13px;overflow:hidden}
-.intro{display:flex;align-items:center;gap:16px;background:linear-gradient(120deg,#f2e6ec,#f5f1f6);height:120px;padding-right:8px}
-article:nth-child(2) .intro{background:linear-gradient(120deg,#e4eef2,#f4f6f7)}
-article:nth-child(3) .intro{background:linear-gradient(120deg,#eee9dd,#faf7ef)}
-article:nth-child(4) .intro{background:linear-gradient(120deg,#e9e4f4,#f5f1fa)}
-img{width:41%;height:100%;object-fit:contain;object-position:center bottom}
-h2{font-size:19px;margin:0 0 6px}.state{margin:0;color:#675b6c;font-size:13px}.state::before{content:"";display:inline-block;width:7px;height:7px;background:#aaa1ae;border-radius:50%;margin-right:6px}.live::before{background:#458264}
-.actions{display:flex;gap:7px;align-items:center;padding:11px}button{font:inherit;border:1px solid #ddd2de;background:#fff;color:#534458;border-radius:7px;padding:5px 11px;cursor:pointer}button.primary{background:#795572;color:white;border-color:#795572}button:disabled{opacity:.55;cursor:default}button.quit{margin-left:auto}
-#message{font-size:13px;color:#8a3757}.actions button:focus-visible{outline:2px solid #614464;outline-offset:2px}
-@media(max-width:600px){main{padding:16px}#roles{grid-template-columns:1fr}.intro{height:100px}}
+  :root {
+    --bg: #0d0a16;
+    --panel: rgba(24, 19, 39, 0.72);
+    --panel-strong: rgba(31, 24, 50, 0.88);
+    --border: rgba(255, 255, 255, 0.11);
+    --text: #f6f2fb;
+    --muted: rgba(235, 227, 248, 0.64);
+    --accent: #e89bb8;
+    --accent2: #a884ff;
+    --glow: rgba(232, 155, 184, 0.34);
+    --ok: #67d9a7;
+    --warn: #f7c774;
+    --danger: #f27c93;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.5 "Microsoft YaHei", "Segoe UI", sans-serif;
+    overflow-x: hidden;
+  }
+  #aurora {
+    position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden;
+    background:
+      radial-gradient(640px 420px at 12% 8%, var(--glow), transparent 68%),
+      radial-gradient(560px 420px at 88% 18%, rgba(124, 148, 255, 0.20), transparent 70%),
+      radial-gradient(620px 380px at 55% 95%, rgba(168, 132, 255, 0.16), transparent 72%);
+    transition: background .45s ease;
+  }
+  .shell {
+    position: relative; z-index: 1;
+    max-width: 1220px; margin: 0 auto; padding: 18px 22px 26px;
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  .glass {
+    background: var(--panel);
+    backdrop-filter: blur(18px);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  .topbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
+    padding: 13px 16px;
+  }
+  .brand { display: flex; flex-direction: column; gap: 2px; margin-right: 8px; }
+  .brand-title {
+    font-size: 18px; font-weight: 700; letter-spacing: .3px;
+    background: linear-gradient(110deg, #fff 20%, var(--accent) 62%, var(--accent2));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .brand-sub { font-size: 11px; color: var(--muted); }
+  .telemetry { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .stat-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; font-size: 11px;
+    background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.10);
+    color: var(--text); font-variant-numeric: tabular-nums;
+  }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%; background: rgba(255, 255, 255, 0.32);
+    display: inline-block; flex-shrink: 0;
+  }
+  .dot.live { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+  .dot.hidden { background: var(--warn); }
+  .dot.busy { background: var(--accent2); animation: pulse 1.2s infinite; }
+  .dot.err { background: var(--danger); }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+
+  .tabs {
+    display: inline-flex; gap: 4px; padding: 4px; border-radius: 12px;
+    background: rgba(0, 0, 0, 0.28); border: 1px solid rgba(255, 255, 255, 0.08);
+    margin-left: auto;
+  }
+  .tab-btn {
+    border: none; background: transparent; color: var(--muted);
+    padding: 6px 13px; border-radius: 9px; font: 600 12px/1.3 "Microsoft YaHei", sans-serif;
+    cursor: pointer; transition: all .18s ease;
+  }
+  .tab-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.06); }
+  .tab-btn.active {
+    color: #fff;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    box-shadow: 0 4px 14px var(--glow);
+  }
+
+  .batch-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    padding: 6px 11px; border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.07); color: var(--text);
+    font: 12px/1.3 "Microsoft YaHei", sans-serif; cursor: pointer;
+    transition: transform .12s ease, background .15s ease, border-color .15s ease, box-shadow .15s ease;
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.26);
+    transform: translateY(-1px);
+  }
+  .btn:active:not(:disabled) { transform: translateY(0); }
+  .btn:disabled { opacity: .44; cursor: default; transform: none; }
+  .btn.primary {
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    border-color: rgba(255, 255, 255, 0.22);
+    color: #fff; font-weight: 600;
+    box-shadow: 0 4px 16px var(--glow);
+  }
+  .btn.active {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent) inset, 0 4px 14px var(--glow);
+    color: #fff;
+  }
+  .btn.danger:hover:not(:disabled) {
+    background: rgba(220, 74, 102, 0.28); border-color: rgba(255, 145, 165, 0.65);
+  }
+  .btn.sm { padding: 4px 9px; font-size: 11px; border-radius: 8px; }
+
+  .view[hidden] { display: none; }
+
+  /* ── 视图 1：总览舞台 ───────────────────────────── */
+  .overview-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;
+  }
+  .role-card {
+    position: relative; overflow: hidden; display: flex; flex-direction: column;
+    transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease;
+  }
+  .role-card:hover {
+    transform: translateY(-2px);
+    border-color: color-mix(in srgb, var(--card-accent, var(--accent)) 55%, transparent);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45), 0 0 28px var(--card-glow, var(--glow));
+  }
+  .card-hero {
+    position: relative; display: flex; align-items: stretch; gap: 14px;
+    min-height: 152px; padding: 14px 16px 0 10px;
+    background: radial-gradient(280px 180px at 18% 85%, var(--card-glow, var(--glow)), transparent 75%),
+                linear-gradient(125deg, rgba(255,255,255,0.05), rgba(255,255,255,0.01));
+  }
+  .card-portrait-wrap {
+    width: 126px; flex-shrink: 0; display: flex; align-items: flex-end; justify-content: center;
+    position: relative;
+  }
+  .card-portrait {
+    width: 100%; height: 144px; object-fit: contain; object-position: center bottom;
+    filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.55));
+  }
+  .card-meta {
+    flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; padding-bottom: 12px;
+  }
+  .card-head-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .card-name { font-size: 19px; font-weight: 700; margin: 0; color: #fff; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 999px; font-size: 11px;
+    background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--text);
+  }
+  .badge.accent {
+    border-color: color-mix(in srgb, var(--card-accent, var(--accent)) 60%, transparent);
+    background: color-mix(in srgb, var(--card-accent, var(--accent)) 18%, transparent);
+  }
+  .badge.warn { border-color: rgba(247, 199, 116, 0.5); color: #ffe3a8; }
+  .card-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .card-quick-toggles { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+  .card-actions {
+    display: flex; flex-wrap: wrap; gap: 7px; align-items: center;
+    padding: 11px 14px; border-top: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(0, 0, 0, 0.16);
+  }
+  .card-actions .spacer { margin-left: auto; }
+
+  /* ── 视图 2：角色遥控舱 ─────────────────────────── */
+  .studio-layout {
+    display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start;
+  }
+  .studio-rail { display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+  .rail-item {
+    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+    padding: 8px 10px; border-radius: 12px; border: 1px solid transparent;
+    background: rgba(255, 255, 255, 0.04); color: var(--text); cursor: pointer;
+    transition: all .15s ease;
+  }
+  .rail-item:hover { background: rgba(255, 255, 255, 0.09); }
+  .rail-item.active {
+    background: linear-gradient(120deg, color-mix(in srgb, var(--accent) 26%, transparent), rgba(255,255,255,0.06));
+    border-color: var(--accent); box-shadow: 0 6px 20px var(--glow);
+  }
+  .rail-avatar {
+    width: 42px; height: 42px; border-radius: 10px; object-fit: cover; object-position: top center;
+    background: rgba(0,0,0,0.25); flex-shrink: 0;
+  }
+  .rail-info { min-width: 0; flex: 1; }
+  .rail-name { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+  .rail-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .studio-stage { display: flex; flex-direction: column; gap: 14px; }
+  .studio-hero {
+    display: flex; gap: 16px; padding: 14px 18px; align-items: center;
+    background: radial-gradient(360px 220px at 14% 90%, var(--glow), transparent 72%), var(--panel);
+  }
+  .studio-portrait {
+    width: 110px; height: 128px; object-fit: contain; object-position: center bottom;
+    flex-shrink: 0; filter: drop-shadow(0 8px 20px rgba(0,0,0,0.55));
+  }
+  .studio-hero-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+  .studio-hero-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .studio-hero-top h2 { margin: 0; font-size: 21px; }
+  .costume-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .costume-label { font-size: 11px; color: var(--muted); margin-right: 2px; }
+
+  .deck-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .deck { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .deck.wide { grid-column: 1 / -1; }
+  .deck-title {
+    font-size: 13px; font-weight: 700; color: #fff; margin: 0;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .deck-sub { font-size: 11px; font-weight: 400; color: var(--muted); }
+  .btn-group { display: flex; flex-wrap: wrap; gap: 7px; }
+  .timer-box {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    padding: 10px 12px; border-radius: 12px;
+    background: rgba(0, 0, 0, 0.25); border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .timer-clock {
+    font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums;
+    letter-spacing: 1px; color: #fff;
+  }
+
+  /* ── 视图 3：模型衣橱与资产库 ───────────────────── */
+  .wardrobe-toolbar {
+    padding: 12px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  }
+  .wardrobe-summary { font-size: 12px; color: var(--muted); margin-left: auto; }
+  .wardrobe-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px;
+  }
+  .model-card {
+    overflow: hidden; display: flex; flex-direction: column;
+    transition: transform .16s ease, border-color .16s ease;
+  }
+  .model-card:hover { transform: translateY(-2px); border-color: rgba(255, 255, 255, 0.24); }
+  .model-thumb {
+    height: 164px; position: relative; display: flex; align-items: flex-end; justify-content: center;
+    background: radial-gradient(240px 140px at 50% 88%, var(--card-glow, var(--glow)), transparent 75%),
+                rgba(255, 255, 255, 0.03);
+    padding: 10px 10px 0;
+  }
+  .model-thumb img {
+    height: 152px; max-width: 90%; object-fit: contain; object-position: center bottom;
+    filter: drop-shadow(0 8px 18px rgba(0,0,0,0.5));
+  }
+  .model-tag-top {
+    position: absolute; top: 10px; left: 10px; right: 10px;
+    display: flex; justify-content: space-between; align-items: center; pointer-events: none;
+  }
+  .model-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+  .model-title { font-size: 15px; font-weight: 700; margin: 0; color: #fff; }
+  .model-sub { font-size: 11px; color: var(--muted); }
+  .model-specs {
+    display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--muted);
+  }
+  .model-foot {
+    margin-top: auto; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.07);
+    display: flex; gap: 7px; align-items: center;
+  }
+  .model-foot .btn.primary, .model-foot .btn.active { flex: 1; }
+  .extra-box { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .extra-box[hidden] { display: none; }
+  .extra-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .extra-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 12px; border-radius: 12px; background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  #toast {
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%) translateY(14px);
+    z-index: 60; padding: 8px 16px; border-radius: 999px;
+    background: var(--panel-strong); border: 1px solid var(--accent);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48), 0 0 18px var(--glow);
+    color: #fff; font-size: 12px; opacity: 0; pointer-events: none;
+    transition: opacity .18s ease, transform .18s ease;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 960px) {
+    .wardrobe-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .studio-layout { grid-template-columns: 1fr; }
+    .studio-rail { flex-direction: row; overflow-x: auto; }
+    .rail-item { min-width: 170px; }
+  }
+  @media (max-width: 720px) {
+    .overview-grid, .deck-grid, .wardrobe-grid, .extra-list { grid-template-columns: 1fr; }
+    .tabs { margin-left: 0; }
+  }
 </style>
 </head>
-<body><main><header><h1>桌宠总管理器</h1><span id="count"></span></header>
-<section id="roles" aria-label="桌宠角色"></section><p id="message" role="status"></p>
-<template id="card"><article><div class="intro"><img alt=""><div><h2></h2><p class="state"></p></div></div>
-<div class="actions"><button class="primary" data-action="start">启动</button><button data-action="settings">桌宠设置</button><button data-action="quit" class="quit">退出</button></div></article></template>
-</main><script src="manager.js"></script></body></html>
+<body>
+  <div id="aurora"></div>
+  <main class="shell">
+    <header class="glass topbar">
+      <div class="brand">
+        <span class="brand-title">✨ 桌宠总控台 · Denia Studio</span>
+        <span class="brand-sub">四角色即时遥控 · 番茄钟提醒 · 模型衣橱</span>
+      </div>
+      <div class="telemetry">
+        <span class="stat-pill"><i id="liveDot" class="dot"></i><span id="statLive">0 只运行中</span></span>
+        <span class="stat-pill" id="statModels">9 套模型就绪</span>
+        <span class="stat-pill" id="statFocus">专注：待机</span>
+      </div>
+      <nav class="tabs" role="tablist" aria-label="总控台视图">
+        <button class="tab-btn active" type="button" role="tab" data-tab="overview" aria-selected="true">角色总览</button>
+        <button class="tab-btn" type="button" role="tab" data-tab="studio" aria-selected="false">实时遥控舱</button>
+        <button class="tab-btn" type="button" role="tab" data-tab="wardrobe" aria-selected="false">模型衣橱</button>
+      </nav>
+      <div class="batch-bar">
+        <button class="btn sm primary" type="button" data-batch="start-all">全员出动</button>
+        <button class="btn sm" type="button" data-batch="show-all">全显</button>
+        <button class="btn sm" type="button" data-batch="hide-all">全藏</button>
+        <button class="btn sm danger" type="button" data-batch="quit-all">全退</button>
+      </div>
+    </header>
+
+    <section id="view-overview" class="view">
+      <div id="overviewGrid" class="overview-grid" aria-label="角色状态卡片"></div>
+    </section>
+
+    <section id="view-studio" class="view" hidden>
+      <div class="studio-layout">
+        <aside id="studioRail" class="glass studio-rail" aria-label="选择遥控角色"></aside>
+        <div id="studioStage" class="studio-stage">
+          <div id="studioHero" class="glass studio-hero"></div>
+          <div id="studioDecks" class="deck-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-wardrobe" class="view" hidden>
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div class="glass wardrobe-toolbar">
+          <div id="wardrobeFilters" class="btn-group">
+            <button class="btn sm active" type="button" data-filter="all">全部形态</button>
+            <button class="btn sm" type="button" data-filter="yaya">娅娅 (4)</button>
+            <button class="btn sm" type="button" data-filter="lily">莉莉 (3)</button>
+            <button class="btn sm" type="button" data-filter="aimisi">爱弥斯 (1)</button>
+            <button class="btn sm" type="button" data-filter="sigrid">西格莉卡 (1)</button>
+          </div>
+          <span id="wardrobeSummary" class="wardrobe-summary">正在扫描本地模型…</span>
+          <button class="btn sm" type="button" id="openModelsDirBtn">📂 打开模型目录</button>
+          <button class="btn sm" type="button" id="rescanModelsBtn">🔄 重新扫描</button>
+        </div>
+        <div id="wardrobeGrid" class="wardrobe-grid"></div>
+        <div id="extraModelsBox" class="glass extra-box" hidden>
+          <div class="deck-title"><span>📦 额外检测到的本地模型包</span><span class="deck-sub">未绑定到默认槽位，可直接打开目录查看</span></div>
+          <div id="extraModelsList" class="extra-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="manager.js"></script>
+</body>
+</html>
